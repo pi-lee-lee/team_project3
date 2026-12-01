@@ -28,6 +28,7 @@ public class RobotRegistry {
     private final RobotRepository repo;
     private final ObjectMapper om = new ObjectMapper();
     private final Map<Long, RobotAdapter> adapters = new ConcurrentHashMap<>();
+    private final String wafflePiHost;
     private final String simRosbridge;
     private final String simVideo;
     private BiConsumer<Long, RobotAdapter.GoalStatus> goalListener = (id, s) -> {
@@ -40,7 +41,9 @@ public class RobotRegistry {
     };
 
     public RobotRegistry(RobotRepository repo, @Value("${app.sim-rosbridge-url}") String simRosbridge,
-                         @Value("${app.sim-video-url}") String simVideo) {
+                         @Value("${app.sim-video-url}") String simVideo,
+                         @Value("${WAFFLE_PI_HOST:waffle-pi.local}") String wafflePiHost) {
+        this.wafflePiHost = wafflePiHost;
         this.repo = repo;
         this.simRosbridge = simRosbridge;
         this.simVideo = simVideo;
@@ -65,12 +68,16 @@ public class RobotRegistry {
     @EventListener(ApplicationReadyEvent.class)
     @Order(1)
     public void init() {
-        if (repo.robots().isEmpty()) {
-            String cfg = om.createObjectNode().put("rosbridgeUrl", simRosbridge).put("videoUrl", simVideo)
-                    .put("imageTransport", "compressed").toString();
-            repo.insertRobot("tb3-sim", "TurtleBot3 (시뮬레이션)", "ROSBRIDGE", cfg, true);
-            repo.insertRobot("mock-1", "가짜 로봇 (ROS 없이 시험)", "MOCK", "{}", false);
-            log.info("초기 로봇 등록: tb3-sim({}), mock-1(비활성)", simRosbridge);
+        boolean firstStart = repo.robots().isEmpty();
+        String physical = om.createObjectNode().put("rosbridgeUrl", "ws://" + wafflePiHost + ":9090")
+                .put("videoUrl", "http://" + wafflePiHost + ":8080").put("imageTransport", "compressed")
+                .put("mapRendering", "occupancy").toString();
+        repo.insertRobotIfMissing("waffle-pi", "Waffle Pi · 실기", "ROSBRIDGE", physical, true);
+        String simulation = om.createObjectNode().put("rosbridgeUrl", simRosbridge).put("videoUrl", simVideo)
+                .put("imageTransport", "compressed").toString();
+        repo.insertRobotIfMissing("tb3-sim", "TurtleBot3 (시뮬레이션)", "ROSBRIDGE", simulation, true);
+        if (firstStart) {
+            repo.insertRobotIfMissing("mock-1", "가짜 로봇 (ROS 없이 시험)", "MOCK", "{}", false);
         }
         repo.robots().forEach(this::load);
     }

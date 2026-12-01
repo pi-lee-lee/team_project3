@@ -129,10 +129,10 @@ def generate_launch_description():
     nav2_bringup = get_package_share_directory('nav2_bringup')
     nav2_params = '/sim/config/nav2_params.yaml'   # TurtleBot3 기본값에서 이 시설에 맞게 고친 설정
     world = os.environ.get('SIM_WORLD', '/sim/worlds/inspection.world')
-    # 저장 지도(1겹 기존 맵): SIM_MAP=reference(기본) 는 world_spec.py 가 월드와 같은 정의로 그린 설계도 지도라 시뮬레이션 월드와
-    # 벽 위치가 똑같다. site 는 Gazebo Classic 때 SLAM 으로 만든 지도로, Harmonic 월드와 군데군데 어긋나(C2 동쪽 벽 윗부분 ·
-    # 선반 몸통이 없음) 벽이 '새 장애물'로 잡히고 위치 추정이 밀렸다. site 는 지우지 않고 남겨 둔다(SIM_MAP=site 로 쓸 수 있다)
+    # reference는 시설 월드와 같은 정의에서 생성한 기본 지도다. SLAM 저장 지도는 site로 선택한다.
     map_name = os.environ.get('SIM_MAP', 'reference')
+    if map_name not in ('reference', 'site'):
+        raise RuntimeError(f'SIM_MAP은 reference 또는 site여야 합니다: {map_name}')
     map_yaml = f'/maps/{map_name}.yaml' if mode == 'nav' else '/maps/reference.yaml'
     if not os.path.exists(map_yaml):
         raise RuntimeError(f'지도가 없습니다: {map_yaml} (SIM_MAP 은 reference 또는 site)')
@@ -179,10 +179,10 @@ def generate_launch_description():
     rosapi = Node(package='rosapi', executable='rosapi_node', name='rosapi')   # 토픽 목록 조회(제공 기능 확인)
     video = Node(package='web_video_server', executable='web_video_server', name='web_video_server',
                  parameters=[{'port': 8080, 'address': '0.0.0.0'}])
-    # 로봇 측 노드(ros/robot/src → /robot): 실제 로봇에도 같은 노드를 둔다
-    bridge = ExecuteProcess(cmd=['python3', '/robot/nav2_goal_bridge.py'], output='screen',
+    # 시뮬레이션의 Jazzy 속도 명령과 시작 자세를 처리하는 노드
+    bridge = ExecuteProcess(cmd=['python3', '/sim/nav2_goal_bridge.py'], output='screen',
                             additional_env={'SIM_MODE': mode})
-    watchdog = ExecuteProcess(cmd=['python3', '/robot/cmd_vel_watchdog.py'], output='screen')
+    watchdog = ExecuteProcess(cmd=['python3', '/sim/cmd_vel_watchdog.py'], output='screen')
     # 시뮬레이션 터틀봇에는 투척 기구가 없다 → 같은 토픽 계약에 답하는 모의 노드(실로봇은 launcher_bridge.py)
     launcher_mode = os.environ.get('SIM_LAUNCHER', 'mock')
     if launcher_mode not in ('mock', 'none'):

@@ -40,10 +40,14 @@ export default function Monitor() {
   const { me } = useAuth();
   const robots = usePoll(() => api.robots(), 0);
   const [robotId, setRobotId] = useState<number | null>(null);
-  const [mode, setMode] = useState<Mode>('camera');
+  const [mode, setMode] = useState<Mode>('map');
   useEffect(() => {
     if (robotId === null && robots.data?.length) {
-      setRobotId((robots.data.find((r) => r.enabled && r.connected) ?? robots.data.find((r) => r.enabled))?.robotId ?? null);
+      const enabled = robots.data.filter((robot) => robot.enabled);
+      const initial = enabled.find((robot) => robot.code === 'waffle-pi')
+        ?? enabled.find((robot) => robot.connected)
+        ?? enabled[0];
+      setRobotId(initial?.robotId ?? null);
     }
   }, [robots.data, robotId]);
 
@@ -70,7 +74,8 @@ export default function Monitor() {
           <div className="main-view">
             {mode === 'camera'
               ? <CameraView robotId={robotId} s={s} iHold={iHold} canAcquire={canAcquire} onAcquire={acquire} />
-              : <MapPanel robotId={robotId} iHold={iHold} />}
+              : <MapPanel key={robotId} robotId={robotId} iHold={iHold && s?.robotId === robotId}
+                  navReady={!!(s?.robotId === robotId && s.connected && s.navReady && s.localized)} />}
           </div>
           <div className="side">
             <StatusCard s={s} />
@@ -92,7 +97,7 @@ export default function Monitor() {
           </div>
         </div>
       )}
-      <p className="muted">조종은 제어권을 가진 1명만 할 수 있고, 점검 작업 중에는 제어권을 얻을 수 없습니다. 연결이 끊기면 로봇이 0.5초 안에 멈춥니다.</p>
+      <p className="muted">조종은 제어권을 가진 1명만 할 수 있고, 점검 작업 중에는 제어권을 얻을 수 없습니다. 지도 주행을 중단하려면 이동 취소 또는 비상 정지를 누르세요.</p>
     </Page>
   );
 }
@@ -250,7 +255,7 @@ export function drawRobot(g: CanvasRenderingContext2D, cx: number, cy: number, y
   g.restore();
 }
 
-function MapPanel({ robotId, iHold }: { robotId: number; iHold: boolean }) {
+function MapPanel({ robotId, iHold, navReady }: { robotId: number; iHold: boolean; navReady: boolean }) {
   const api = useApi();
   const info = usePoll<MapInfo | null>(() => api.mapInfo(robotId).catch(() => null), 10000, [robotId]);
   // 로봇 위치 토픽(/inspection/map_pose)이 5Hz 이므로 같은 주기로 받는다. 사이 프레임은 아래에서 보간해 그린다.
@@ -320,7 +325,7 @@ function MapPanel({ robotId, iHold }: { robotId: number; iHold: boolean }) {
     c.height = Math.round(ch * dpr);
     const g = c.getContext('2d')!;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.imageSmoothingEnabled = true;            // 지도 그림은 4배 해상도로 다듬어 오므로 부드럽게 축소
+    g.imageSmoothingEnabled = img.naturalWidth > m.width;  // 원본 점유 격자는 확대해도 칸 경계를 유지
     g.drawImage(img, 0, 0, cw, ch);
     // 금지구역: 붉은 빗금 상자. 고른 것은 자홍 + 굵게, 끄는 중인 것은 점선
     zones.data?.forEach((z) => drawZone(g, toPx, toPy, z, { selected: z.zoneId === picked, label: z.name || '금지구역' }));
@@ -443,7 +448,7 @@ function MapPanel({ robotId, iHold }: { robotId: number; iHold: boolean }) {
     drag.current = { x: w.x, y: w.y, px: cx, py: cy };
     canvas.current!.setPointerCapture(e.pointerId);
     if (zoneMode) return;                                      // 구역 모드: 뗄 때 정한다(끌었으면 새 구역, 아니면 선택)
-    setTarget({ x: round2(w.x), y: round2(w.y), yaw: null });
+    setTarget({ x: w.x, y: w.y, yaw: null });
   };
   const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
@@ -455,7 +460,7 @@ function MapPanel({ robotId, iHold }: { robotId: number; iHold: boolean }) {
       setDraft({ xMin: Math.min(d.x, w.x), yMin: Math.min(d.y, w.y), xMax: Math.max(d.x, w.x), yMax: Math.max(d.y, w.y) });
       return;
     }
-    setTarget({ x: round2(d.x), y: round2(d.y), yaw: Math.atan2(-(cy - d.py), cx - d.px) });
+    setTarget({ x: d.x, y: d.y, yaw: Math.atan2(-(cy - d.py), cx - d.px) });
   };
   const onUp = () => {
     const d = drag.current;
@@ -529,10 +534,11 @@ function MapPanel({ robotId, iHold }: { robotId: number; iHold: boolean }) {
       <div className="row wrap" style={zoneMode ? { display: 'none' } : undefined}>
         {target ? (
           <>
-            <span>목적지 ({target.x}, {target.y}){target.yaw != null ? ` · 방향 ${Math.round(target.yaw * 180 / Math.PI)}°` : ''}</span>
-            <button className="primary" disabled={!iHold || act.busy} onClick={go}><Icon name="location.fill" size={16} />이 위치로 이동</button>
+            <span>목적지 ({target.x.toFixed(2)}, {target.y.toFixed(2)}){target.yaw != null ? ` · 방향 ${Math.round(target.yaw * 180 / Math.PI)}°` : ''}</span>
+            <button className="primary" disabled={!iHold || !navReady || !view.data?.pose || act.busy} onClick={go}><Icon name="location.fill" size={16} />이 위치로 이동</button>
             <button onClick={() => setTarget(null)}>지우기</button>
             {!iHold && <span className="warn-t small">제어권을 먼저 획득하세요</span>}
+            {(!navReady || !view.data?.pose) && <span className="warn-t small">Nav2와 현재 위치를 기다리는 중입니다. 실기는 RViz에서 초기 위치를 지정하세요.</span>}
           </>
         ) : <span className="muted small">지도를 눌러 목적지를 고르고, 누른 채 끌면 도착했을 때 바라볼 방향을 정합니다</span>}
         {mg && <span className="small">지도 이동: <b>{goalText[mg.state] ?? mg.state}</b>{mg.reason ? ` · ${mg.reason}` : ''}</span>}

@@ -1,4 +1,5 @@
 # 화재 점검 로봇 서비스 — 전체 구동
+#   실기 연결은 docs/guide/WAFFLE_PI.md 참조. 빈 DB에 waffle-pi를 등록한다.
 #   (선택) cp .env.example .env   — 없으면 아래에 적은 로컬 개발용 기본값으로 실행된다. 공개 서버에서는 반드시 바꾼다.
 #   docker compose up -d --build
 #   http://localhost:8080
@@ -104,12 +105,15 @@ services:
   robot-service:
     <<: *spring
     build: ./web/spring/robot-service
+    labels:
+      tp3.monitor-defaults: "1" # 바인드 마운트 코드와 DB 마이그레이션을 적용하도록 컨테이너를 갱신한다.
     volumes:
       - ./web/spring/robot-service:/workspace
       - m2:/root/.m2
     environment:
       <<: *spring-env
       SERVER_PORT: 8083
+      WAFFLE_PI_HOST: ${WAFFLE_PI_HOST:-waffle-pi.local}
       SIM_ROSBRIDGE_URL: ws://sim:9090
       SIM_VIDEO_URL: http://sim:8080
     networks: [backend, robot]
@@ -152,6 +156,8 @@ services:
 
   frontend-build:               # React 화면을 web/nginx/frontend/dist 로 빌드하고 끝난다
     image: node:20-alpine
+    labels:
+      tp3.monitor-defaults: "1" # 기존 Compose 실행에서도 관제 화면을 다시 빌드한다.
     working_dir: /app
     command: ["sh", "-c", "npm install --no-audit --no-fund && npm run build"]
     volumes:
@@ -187,22 +193,19 @@ services:
       web: { condition: service_started }
 
   # ================================================================ ros (로봇 쪽)
-  # TurtleBot3 시뮬레이션. Gazebo Classic 이 amd64 전용이라 Apple Silicon 에서는 에뮬레이션으로 실행된다.
-  # SIM_MODE=nav (기본): 저장 지도(SIM_MAP: ros/maps/reference.yaml 기본 · site.yaml) + AMCL + Nav2
+  # TurtleBot3 시뮬레이션: ROS 2 Jazzy + Gazebo Harmonic, linux/amd64.
+  # SIM_MODE=nav (기본): 저장 지도(SIM_MAP=reference 또는 site) + AMCL + Nav2
   # SIM_MODE=slam      : slam_toolbox 로 지도 작성 → /sim/tools/explore.sh → /sim/tools/save_map.sh
-  # 실제 로봇으로 바꿀 때는 이 서비스를 빼고 실행한다: docker compose up -d --scale sim=0
+  # 웹 스택과 함께 시작한다.
   sim:
-    build:
-      context: ./ros/sim
-      args:
-        ROS_DISTRO: ${ROS_DISTRO:-jazzy}   # ROS 2 배포판(SCENARIOS.md 3.4). 바꾸면 이미지를 다시 빌드한다
+    build: ./ros/sim
     platform: linux/amd64
     restart: unless-stopped
     mem_limit: 3500m
     environment:
       TZ: ${APP_TZ:-Asia/Seoul}
       SIM_MODE: ${SIM_MODE:-nav}
-      SIM_MAP: ${SIM_MAP:-reference}                   # nav 모드의 저장 지도: reference(설계도, 월드와 똑같음) / site(예전 SLAM 지도)
+      SIM_MAP: ${SIM_MAP:-reference}
       TURTLEBOT3_MODEL: ${TURTLEBOT3_MODEL:-waffle_pi}   # waffle_pi(보유 장비, Pi 카메라) / waffle(RealSense) — 둘 다 /camera/image_raw
       LIDAR_MAX_RANGE: ${LIDAR_MAX_RANGE:-8.0}         # 시뮬레이션 라이다 최대 거리(m). 실물 라이다에 맞춘다
       SIM_LAUNCHER: ${SIM_LAUNCHER:-mock}              # 투척 기구: mock(모의 노드가 투척 명령에 답함) / none(기구 없음)

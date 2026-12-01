@@ -1,0 +1,99 @@
+# Waffle Pi에서 old_map으로 웹 주행·점검하기
+
+Pi의 지도와 위치를 웹에서 확인하고, 지정한 목표까지 Nav2로 이동한다. 점검 작업은 도착 후 사진을 찍고 지점에 등록된 판독 규칙을 적용한다. 실기 시험과 같은 Ubuntu 24.04, ROS 2 Jazzy, Waffle Pi, ROS 도메인 99 기준이다. 웹 서버는 기존 Docker Compose 스택을 쓴다.
+
+## 1. 작업 사본의 ROS 파일을 Pi에 준비
+
+맥의 **이 사본 루트**에서 `ros/robot`과 `ros/maps`를 Pi의 `~/team_project3_ros`로 보낸다. `PI_USER`와 `PI_IP`는 실제 계정과 주소로 바꾼다.
+
+```bash
+PI=PI_USER@PI_IP
+ssh "$PI" 'mkdir -p "$HOME/team_project3_ros"' &&
+  scp -r ros/robot ros/maps "${PI}:team_project3_ros/"
+```
+
+첫 전송과 재전송에 같은 명령을 쓴다. Pi의 `~/team_project3_ros` 바로 아래에 `robot/`과 `maps/`가 생긴다. `robot/src/`에는 launch와 목표 브리지가 있고, 같은 위치의 `config/`에 Nav2 설정과 행동 트리가 있다. `maps/old_map.yaml`과 `old_map.pgm`은 함께 둔다. 기존 배포를 갱신한 뒤에도 아래의 `robot/src/` 경로에서 launch를 실행한다.
+
+PGM의 픽셀과 좌표계는 시험 자료와 같다. 사본은 `free_thresh`를 0.25에서 0.19로 조정한다. 회색 205는 점유 확률이 약 0.196이라서 이 설정에서 미확인으로 분류된다. 전체 9,300칸 중 빈 바닥 4,126칸, 벽 688칸, 미확인 4,486칸이다.
+
+## 2. Pi에서 구동
+
+실기 시험에서 사용한 TurtleBot3 드라이버·LiDAR 설정과 Nav2가 준비돼 있어야 한다. 웹 연결 패키지가 없으면 Pi에서 설치한다.
+
+```bash
+sudo apt install ros-jazzy-rosbridge-server ros-jazzy-rosapi
+```
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/turtlebot3_ws/install/setup.bash
+export ROS_DOMAIN_ID=99
+export TURTLEBOT3_MODEL=waffle_pi
+ros2 launch "$HOME/team_project3_ros/robot/src/waffle_pi.launch.py"
+```
+
+이 launch가 베이스 드라이버, 지도 서버, AMCL, Nav2, 목표 브리지와 rosbridge(9090)를 한 번씩 시작한다. 기존 `robot.launch.py`만 따로 실행 중이면 끝에 `start_base:=false`를 붙인다. 기존 단독 시험 Nav2는 먼저 종료해 같은 이름의 지도 서버·액션 서버가 두 개 뜨지 않게 한다. `LDS_MODEL` 등 장비 환경 변수는 해당 Pi에서 주행 시험에 사용한 설정을 쓴다.
+
+실기 설정은 설치 위치를 기준으로 지도와 행동 트리를 찾는다. Nav2의 `TwistStamped` 속도 경로와 충돌 감시를 사용하며, 목표 브리지는 바퀴에 속도를 직접 쓰지 않는다. 이 launch는 관제 지도와 일반 점검 작업에서 주행 목표를 받는다.
+
+위 launch는 기본으로 IMX219 카메라 노드와 8080 포트의 영상 서버도 시작한다. 카메라는 기존 시험에 사용한 `~/camera_jazzy_ws/install/setup.bash`를 사용한다. 영상 서버가 없으면 Pi에서 설치한다.
+
+```bash
+sudo apt install ros-jazzy-web-video-server ros-jazzy-image-transport-plugins
+```
+
+카메라 작업공간이 다른 위치라면 `camera_setup:=/절대/경로/setup.bash`를 전달한다. 지도 주행만 하려면 `start_camera:=false`를 붙인다. IMX219 카메라 노드를 이미 별도로 실행 중이라면 `start_camera:=false start_video:=true`로 영상 서버만 띄운다. Pi에서 `ros2 topic echo /camera/camera_info --once`로 카메라 메시지를 확인할 수 있다.
+
+## 3. 처음 위치 지정
+
+Pi와 같은 ROS 도메인의 Jazzy PC에서 다음을 실행한다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=99
+ros2 launch nav2_bringup rviz_launch.py
+```
+
+RViz의 **2D Pose Estimate**로 실제 로봇이 놓인 위치를 찍고 앞 방향으로 드래그한다. 라이다 점이 지도 벽에 겹치는지 확인한다. 이 과정은 실기 시작 위치를 AMCL에 알려주는 절차다. 다음 목적지부터는 웹에서 지정한다.
+
+## 4. 웹 서버 연결
+
+이 사본 루트에서 처음 한 번 `cp .env.example .env`를 하고 `.env`의 `WAFFLE_PI_HOST`에 **웹 서버 컨테이너에서 접근 가능한 Pi의 LAN IP**를 넣는다. 예를 들어 주소가 `192.168.0.42`라면 `WAFFLE_PI_HOST=192.168.0.42`다. 같은 LAN에서 `ws://<Pi IP>:9090` 접속이 가능해야 한다.
+
+```bash
+docker compose up -d --build
+```
+
+`http://localhost:8080`을 연다. 기본 Compose 프로젝트 이름은 `tp3`이고 DB 볼륨은 `tp3_pgdata`다. 서버 시작 시 `waffle-pi`와 `tb3-sim` 중 빠진 항목을 자동 등록한다. 기존 DB의 연결 설정은 보존하고, 이번 버전을 처음 적용할 때 두 항목을 활성화한다. 관제의 첫 선택은 `waffle-pi`다.
+
+Pi 주소가 **등록 후** 바뀌었다면 **관리자 → 로봇 → waffle-pi → 연결 설정**에서 `rosbridgeUrl`과 `videoUrl`을 고치고 저장한다. 사진 점검에는 웹 서버에서 `http://<Pi IP>:8080`에도 접근할 수 있어야 한다. 실기 연결 설정의 `"mapRendering": "occupancy"`는 원본 점유 격자를 표시한다.
+
+## 5. 지도에서 목적지 보내기
+
+1. 조종 권한이 있는 계정으로 로그인해 **사용자 화면 → 관제 → 지도 → waffle-pi**를 선택한다. 화면에서 실제 로봇 위치와 방향을 확인한다.
+2. **제어권 획득**을 누른다. 가까운 빈 바닥을 클릭하면 목적지가 선택된다. 도착했을 때의 방향도 정하려면 그 지점에서 누른 채 드래그한다.
+3. **이 위치로 이동**을 누른다. 웹은 클릭 위치를 `map` 좌표(m)로 보내고 Pi의 `NavigateToPose`가 실행한다. 웹에서 **이동 중 → 도착** 또는 실패 이유를 확인한다.
+4. 진행 중에는 **이동 취소**나 **비상 정지**로 현재 웹 목표를 취소할 수 있다. 웹 연결이 끊겨도 이미 수락된 Nav2 목표는 Pi에서 계속될 수 있다. 실기 시험은 현장에서 바로 멈출 수 있는 상태에서 진행한다.
+
+## 6. 점검 지점 한 곳에서 사진과 판독 결과 받기
+
+1. **관리자 → 점검 지점**에서 현장 지점을 하나 추가한다. 지도는 `waffle-pi`를 선택한다. `old_map`의 빈 바닥에서 로봇이 설 위치를 클릭하고 촬영 대상 쪽으로 드래그한다.
+2. **관리자 → 점검 지점**의 해당 지점에서 **규칙**을 열어 활성 규칙을 등록한다. 표시등을 읽는다면 **표시등(LAMP)**을 선택해 실제 표시등에 맞는 색과 촬영 영역을 설정한다.
+3. **사용자 화면 → 점검 → 새 계획**에서 로봇을 `waffle-pi`, 실행 방식을 수동으로 선택하고 그 지점만 넣는다. 관제 화면에서 이 로봇의 제어권을 가지고 있다면 반납한다.
+4. **지금 실행**을 누른다. 로봇이 도착하면 사진을 찍고 분석 서비스가 지점 규칙을 적용한다. 작업 상세에서 해당 **관측**을 열면 사진과 **규칙 판독**의 등급·측정값이 표시된다. 촬영 전에 실패하면 작업 상세의 관측에 실패 사유가 표시된다.
+
+## 장비 없이 목표 처리 검사
+
+Jazzy와 Nav2 환경을 source한 셸에서 `python3 ~/team_project3_ros/robot/tests/test_waffle_goal.py`를 실행한다. 이 테스트는 액션 클라이언트를 모의 객체로 대체해 지도·점검 목표의 좌표와 방향 전달, 벽·미확인 영역·지도 밖 거부, Nav2가 수락하기 전에 도착한 취소를 검사한다.
+
+## 수신 상태 확인
+
+| 증상 | 확인할 곳 |
+|---|---|
+| 웹에 연결 끊김으로 표시 | 등록된 `rosbridgeUrl`과 Pi의 9090 포트, 웹 서버의 `docker compose logs robot-service` 확인 |
+| 연결됐지만 지도가 없음 | Pi에서 `ros2 topic echo /inspection/map --field info --once`. 5초마다 재발행하며 기대값은 124×75칸, 0.05 m/칸, 원점 (−3.94, −1.06)이다. 원본은 `ros2 topic echo /map --field info --qos-durability transient_local --once`로 확인 |
+| 지도만 보이고 이동 버튼이 비활성 | 제어권, RViz 초기 자세, `ros2 run tf2_ros tf2_echo map base_footprint`와 `ros2 topic echo /inspection/bridge_status --once`의 `navReady`·`localized` 확인 |
+| 목적지를 보냈지만 이동 실패 | 웹의 실패 이유 확인. 검은 벽·회색 미확인 칸 대신 흰 바닥을 선택하고, RViz에서 실제 라이다 위치·전역 경로·Nav2 lifecycle 상태 확인 |
+| 카메라 수신 없음 또는 촬영 실패 | `/camera/camera_info`와 `/camera/image_raw` 확인. 웹 서버 PC에서 `curl --fail --max-time 5 'http://<Pi IP>:8080/snapshot?topic=/camera/image_raw&type=ros_compressed' -o waffle-test.jpg` 실행 |
+
+위 ROS 진단 명령도 Pi의 Jazzy 셸에서 같은 `ROS_DOMAIN_ID`로 실행한다. 웹 지도는 라이브 지도 서버가 발행한 격자다. 실기 점검에는 현장의 `old_map` 기준으로 등록한 지점을 사용한다.

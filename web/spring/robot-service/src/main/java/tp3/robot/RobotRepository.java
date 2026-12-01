@@ -44,6 +44,13 @@ public class RobotRepository {
                 .params(code, name, adapterType, config, enabled).query(Long.class).single();
     }
 
+    public void insertRobotIfMissing(String code, String name, String adapterType, String config, boolean enabled) {
+        jdbc.sql("""
+                        INSERT INTO robot (code, name, adapter_type, config, enabled)
+                        VALUES (?, ?, ?, CAST(? AS jsonb), ?) ON CONFLICT (code) DO NOTHING""")
+                .params(code, name, adapterType, config, enabled).update();
+    }
+
     public void updateRobot(long id, String name, String adapterType, String config, boolean enabled) {
         jdbc.sql("""
                         UPDATE robot SET name = ?, adapter_type = ?, config = CAST(? AS jsonb), enabled = ?, updated_at = now()

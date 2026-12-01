@@ -56,6 +56,8 @@ public class RobotController {
         RobotAdapter a = registry.adapterOrNull(id);
         if (a != null) {
             var s = a.state();
+            m.put("navReady", s.navReady());
+            m.put("localized", s.localized());
             m.put("pose", s.pose());
             m.put("batteryPercent", s.batteryPercent());
             m.put("frontObstacleM", s.frontObstacleM());
@@ -128,6 +130,9 @@ public class RobotController {
     /** body: {"x":1.0,"y":2.0,"yaw":0.0} (지도 좌표, rad). 제어권을 가진 사용자만. */
     @PostMapping("/api/robots/{id}/goto")
     public Map<String, Object> goTo(@PathVariable long id, @RequestBody JsonNode b, HttpServletRequest req) {
+        if (!b.path("x").isNumber() || !b.path("y").isNumber() || (b.has("yaw") && !b.path("yaw").isNumber())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "목표 좌표가 올바르지 않습니다");
+        }
         return missions.goTo(id, CurrentUser.from(req).id(), b.path("x").asDouble(), b.path("y").asDouble(),
                 b.path("yaw").asDouble(0));
     }

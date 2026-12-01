@@ -50,6 +50,21 @@ public final class MapRenderer {
     private MapRenderer() {
     }
 
+    /** 실기에서 받은 원본 격자의 벽·빈 칸·미확인 칸을 보존한다. */
+    public static byte[] renderOccupancy(int w, int h, int[] cells) throws IOException {
+        BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        for (int row = 0; row < h; row++) {
+            for (int col = 0; col < w; col++) {
+                int value = cells[row * w + col];
+                int grey = value < 0 ? 205 : 255 - Math.min(100, value) * 255 / 100;
+                image.setRGB(col, h - 1 - row, grey * 0x010101);
+            }
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", bytes);
+        return bytes.toByteArray();
+    }
+
     /** data: OccupancyGrid 값(-1 미지, 0~100 점유 확률), 행 0 이 지도의 아래쪽. */
     public static byte[] render(int w, int h, int[] data) throws IOException {
         return render(w, h, 0.05, data);

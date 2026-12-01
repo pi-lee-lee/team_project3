@@ -211,7 +211,7 @@
   "enabled": true,
   "params": { "label": "fire_extinguisher", "expect": "PRESENT", "minConfidence": 0.5 },
   "regions": { "INSPECTOR": [0.30, 0.35, 0.70, 0.95], "PATROL": [0.20, 0.30, 0.80, 0.95] },
-  "grading": { "type": "map", "map": { "IN_REGION": "NORMAL", "OUT_OF_REGION": "WARNING", "MISSING": "WARNING" }, "default": "UNKNOWN" },
+  "grading": { "type": "map", "map": { "IN_REGION": "NORMAL", "OUT_OF_REGION": "WARNING", "MISSING": "EMERGENCY" }, "default": "UNKNOWN" },
   "target": { "x": 2.2, "y": 0.0, "yaw": 3.14, "sizeM": 0.5, "useAsReference": false }
 }
 ```
@@ -725,7 +725,7 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 디바이스 쪽 토픽 이름 | 로봇 설정 `topics`, 브리지 파라미터 | 2장의 이름 |
 | 투척 기구의 시리얼 형식 | `launcher_bridge.py` 파라미터 | 2.2 의 줄 형식 |
 | 현업용 열화상 카메라 | 로봇 설정 `camera.frame = THERMAL` | `RGB` |
-| ROS 2 배포판 | 이미지 빌드 인자 `ROS_DISTRO`(compose.yaml) | `jazzy` |
+| ROS 2 배포판 | `ros/sim/Dockerfile` 의 기반 이미지 | `jazzy` |
 
 ---
 

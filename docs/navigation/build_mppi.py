@@ -650,8 +650,8 @@ def settings(y):
 
 def build():
     S.text(24, 46, 'MPPI 제어기 설명서', 26, 700)
-    S.text(24, 72, 'MPPI 를 처음 보는 사람을 위한 그림 설명. 0 ~ 4 는 원리, 5 ~ 7 은 이 로봇(TurtleBot3 Waffle Pi, Nav2 Humble)의 지금 설정값으로 어떻게 도는지다. '
-                   '숫자는 nav2_params.yaml 에서 읽어 온다.', 13, 400, SUB)
+    S.text(24, 72, '0 ~ 4는 MPPI 원리, 5 ~ 7은 Nav2 Jazzy의 시뮬레이션 설정을 사용한 예시다. '
+                   '설정값은 nav2_params.yaml에서 읽고, 주행 측정값은 Humble 시절 시험 기록에서 가져왔다.', 13, 400, SUB)
     y = 92
     for fn, h in ((idea, 232), (cycle, 566), (sequence, 492), (critics, 596), (weights, 420), (scenes, 880), (arrival, 372), (settings, 600)):
         fn(y)
