@@ -32,14 +32,19 @@ public class InternalController {
     private final TaskService tasks;
     private final RuleService rules;
     private final IncidentService incidents;
+    private final AlertService alerts;
+    /** 목표 브리지(nav2_goal_bridge.py exit_blocked)가 비상구 앞 적재로 가렸을 때 보내는 이유 글귀 */
+    private static final String EXIT_REASON = "비상구 앞 통로가 막힘";
     private final Path photoDir;
     private final ObjectMapper om = new ObjectMapper();
 
-    public InternalController(Store store, TaskService tasks, RuleService rules, IncidentService incidents, @Value("${app.photo-dir}") String photoDir) throws Exception {
+    public InternalController(Store store, TaskService tasks, RuleService rules, IncidentService incidents, AlertService alerts,
+                              @Value("${app.photo-dir}") String photoDir) throws Exception {
         this.store = store;
         this.tasks = tasks;
         this.rules = rules;
         this.incidents = incidents;
+        this.alerts = alerts;
         this.photoDir = Path.of(photoDir);
         Files.createDirectories(this.photoDir);
     }
@@ -78,8 +83,43 @@ public class InternalController {
                     Map.of("observationId", obsId.get(), "pointCode", String.valueOf(point.get("code")),
                             "reason", meta.path("reason").asText(""),
                             "reasonCode", meta.path("reasonCode").asText("")), capturedAt);
+            exitCheck(id, obsId.get(), point, status, meta);
         }
         return Map.of("ok", true, "duplicate", obsId.isEmpty());
+    }
+
+    /**
+     * 비상구 점검 지점(비상구 앞 구역이 있는 지점): 진입 불가(통로 막힘)는 소화기 없음과 같은 급의 점검 결과(경고)다.
+     * 같은 지점의 열린 경고는 하나로 두고(dedup "exit:지점"), 다음 점검에서 도착해 촬영하면(통로가 비어 있음) 스스로 푼다.
+     * 사람이 관측을 '정상'으로 판정해도 풀린다(AlertService.onReview). 다른 지점의 진입 불가는 주행 문제라 경고로 만들지 않는다.
+     */
+    private void exitCheck(long taskId, long obsId, Map<String, Object> point, String status, JsonNode meta) {
+        if (point.get("exit_zone") == null || point.get("point_id") == null) {
+            return;
+        }
+        long pointId = ((Number) point.get("point_id")).longValue();
+        String key = "exit:" + pointId;
+        Double x = num(meta, "poseX"), y = num(meta, "poseY");
+        // 비상구 통로 막힘인지는 목표 브리지가 가린다: 막은 물건(저장 지도에 없는 장애물)이 비상구 앞 구역 안에 있을 때만
+        // 이유를 EXIT_REASON 으로 보낸다. 가는 길(통로로 들어가는 문 등)이 막힌 것은 주행 문제라 경고로 만들지 않는다.
+        // 로봇 위치로 다시 가리지 않는다 — 로봇은 통로 밖에서 통로 안의 물건을 먼저 볼 수 있다.
+        if ("UNABLE".equals(status) && "BLOCKED_NO_PATH".equals(meta.path("reasonCode").asText())
+                && meta.path("reason").asText("").contains(EXIT_REASON)) {
+            Map<String, Object> ev = new java.util.LinkedHashMap<>();
+            ev.put("observationId", obsId);
+            ev.put("reason", meta.path("reason").asText(""));
+            if (x != null && y != null) {
+                ev.put("robotX", x);
+                ev.put("robotY", y);
+            }
+            alerts.open(new AlertService.Draft("EXIT_BLOCKED", "WARNING", key,
+                    point.get("code") + " " + point.get("name") + " · 비상구 앞 통로 막힘",
+                    "비상구 앞 통로에 물건이 있어 진입하지 못함" + (x != null && y != null
+                            ? String.format(" (로봇 위치 %.2f, %.2f)", x, y) : "") + " · 근거 사진 확인",
+                    pointId, x, y, "observation", obsId, taskId, ev));
+        } else if ("CAPTURED".equals(status)) {
+            alerts.resolveByKey(key, "SYSTEM", "다음 점검에서 비상구 앞 통로 확인 (관측 #" + obsId + ")");
+        }
     }
 
     /**

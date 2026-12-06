@@ -174,7 +174,7 @@
 **지킬 것**
 
 - 우리 노드(`nav2_goal_bridge.py`, `cmd_vel_watchdog.py`, 새로 쓸 `launcher_bridge.py` · `ros/patrol`)는 rclpy 와 표준 메시지만 쓴다. 배포판마다 다른 API 는 피한다.
-- 시뮬레이션은 `ros/sim/Dockerfile` 의 Jazzy 기반 이미지를 사용한다. 실행 스크립트는 기반 이미지가 제공하는 `ROS_DISTRO` 로 `/opt/ros/$ROS_DISTRO/setup.bash` 를 불러온다.
+- 배포판 이름을 파일에 직접 적지 않는다. 도커 이미지는 빌드 인자 `ROS_DISTRO`(`compose.yaml` 한 곳, 기본 `jazzy`)로 받고, 스크립트는 `/opt/ros/$ROS_DISTRO/setup.bash` 를 쓴다.
 - 바퀴 명령 `/cmd_vel` 은 Jazzy 에서 `geometry_msgs/TwistStamped` 다. 우리 노드는 환경 변수 `CMD_VEL_STAMPED`(기본 1, 0 이면 `Twist`)로 고른다. 서버와의 약속 `/cmd_vel_teleop` 은 그대로 `Twist` 이고 워치독이 감싼다.
 - 웹 쪽(robot-service)은 rosbridge 의 토픽 계약만 보므로 배포판과 무관하다.
 
@@ -182,7 +182,7 @@
 
 | 대상 | Humble 때 | Jazzy 로 바꾼 것 |
 | --- | --- | --- |
-| 시뮬레이션 이미지 `ros/sim/Dockerfile` | `ros:humble-ros-base` + `ros-humble-*` | `ros:jazzy-ros-base` + `ros-${ROS_DISTRO}-*`, `ros-gz` |
+| 시뮬레이션 이미지 `ros/sim/Dockerfile` | `ros:humble-ros-base` + `ros-humble-*` | `ros:${ROS_DISTRO}-ros-base` + `ros-${ROS_DISTRO}-*`, `ros-gz` |
 | 시뮬레이터 | Gazebo Classic 11 (`gazebo_ros`) | Gazebo Harmonic(`gz sim`). 로봇 생성 `ros_gz_sim create`, 토픽은 `ros_gz_bridge`(TurtleBot3 Jazzy 설정), 카메라는 `ros_gz_image` |
 | 월드 `world_spec.py` | 플러그인 `gazebo_ros_state`, `model://ground_plane · sun`, 사진 판 `.material` 스크립트 | Harmonic 시스템 플러그인(Physics · UserCommands · SceneBroadcaster · Sensors · Imu), 땅 · 해 직접 정의, 사진 판 PBR 텍스처 |
 | 시뮬레이션 도구(`gazebo.py` · `obstacle.py` · `nav_soak.py`) | `/spawn_entity` · `/delete_entity` · `/gazebo/set_entity_state` | `/world/factory/create` · `remove` · `set_pose`(`ros_gz_interfaces`), 모델 목록은 `gz model --list` |
@@ -385,8 +385,10 @@
 
 ### 4.7 시뮬레이션 · 시험
 
-- 젯봇은 Gazebo 에 넣지 않는다. `fire.sh place <x> <y> [warning|emergency]|clear` 도구가 `/patrol/detection` 을 대신 보낸다(`obstacle.sh` 와 같은 방식). 터틀봇 재판독용으로 월드에 열화상 그림판을 세운다.
-- E2E: 감지 보고 → 사건 생성 → (점검 중이면 가로채기) → 도착 → 재판독 → 승인 모드: 승인 후 투척 / 자동 모드: 바로 투척 → 사건 종료. 재판독이 정상이면 투척하지 않는 경우도 넣는다.
+- 젯봇은 Gazebo 에 넣지 않는다. 대신 터틀봇이 점검(순찰)하는 동안 서버가 1.5초마다 카메라 사진을 열화상 판독한다(**순찰 감시**, inspection-service `PatrolWatchService`). 판이 충분히 크게 보이고 같은 등급이 연속 2번 나오면, 판의 방향 · 로봇 위치로 지도에서 그 방향의 벽을 찾아(robot-service `raycast`) 감지 보고와 같은 길(`IncidentService.detect`)로 넣는다.
+- 월드에는 열화상 사진 판(시연 사진: 무지개 색표, 15~300°C)을 순찰 경로에서 보이는 고정 자리 두 곳에 늘 걸어 둔다(`world_spec.THERMAL_SPOTS`: C2 복도 동쪽 벽(문 맞은편) `c2_east` · 전기실 문 옆 벽 `elec_door`). 점검 지점 정지 사진에는 찍히지 않는 자리다. `fire.sh set <자리> normal|warning|emergency` 는 사진만 바꾸고, `fire.sh detect` 는 오탐 시험용 가짜 보고만 보낸다. 투척을 마치면 sim 의 `sim_control.py` 가 몇 초 뒤 화재 사진을 꺼짐으로 바꾼다(불이 꺼진 것처럼).
+- 비상(화재)은 하던 점검을 멈추고 출동 · 투척, 경고(과열)는 하던 점검을 멈추고 그 앞 1m 에서 몇 번 찍어 확인한다(사건 종류 `HEAT`, 투척 없음): 과열이면 사진과 함께 열원 경고, 정상이면 기록만, 화재로 커졌으면 화재 사건으로 바꿔 이어 간다. 사건이 끝나면 멈춘 점검을 남은 지점부터 이어 간다. 그 자리에 열린 열원 경고가 있으면 다시 들르지 않고, 다음 순찰에서 정상으로 보이면 경고를 푼다.
+- E2E(`scripts/e2e_scenarios.py --only fire`): 순찰 중 화재 발견(승인 모드 · 자동 모드) → 점검 멈춤 → 도착 → 재판독 → 투척 → 불이 꺼져 해결 → 순찰 이어 가기 / 순찰 중 과열 발견 → 확인 → 경고 → 순찰 이어 가기 → 열린 경고가 있으면 들르지 않음 → 정상이면 경고 해제 / 오탐(사진은 정상인데 보고만 옴) / 닫은 뒤 다시 열기.
 
 ### 단계
 

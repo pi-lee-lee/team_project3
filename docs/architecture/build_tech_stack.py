@@ -90,7 +90,7 @@ STACK = [
     ('로봇', 'ros', 'sim', ['시뮬레이션 컨테이너(amd64)', '실제 로봇은 이 상자 전체를 대체'],
      'ros/sim/Dockerfile · ros/sim/src/config/nav2_params.yaml',
      'ROS 2 로봇 시스템. 지금은 Gazebo 시뮬레이션이고, 실제 로봇도 같은 노드 · 토픽을 쓴다. 웹과는 rosbridge 로만 만난다.', [
-        ('ROS 2', 'Jazzy', '로봇 미들웨어(토픽 · 액션)', 'TurtleBot3 와 Nav2 가 공식 지원하는 장기 지원 판. 실제 터틀봇과 같은 판.'),
+        ('ROS 2', 'Jazzy', '로봇 미들웨어(토픽 · 액션)', 'TurtleBot3 와 Nav2 가 공식 지원하는 장기 지원 판. 실제 터틀봇과 같은 판(빌드 인자 `ROS_DISTRO`).'),
         ('Gazebo Harmonic', 'gz sim · Xvfb', '물리 시뮬레이션(헤드리스)', '실물 없이 주행 · 센서를 시험한다. ROS 와는 `ros_gz`(토픽 · 서비스 연결)로 만난다. GPU 없이 소프트웨어 렌더링이라 실제 시간보다 느리다.'),
         ('TurtleBot3', 'Waffle Pi', '로봇 모델(라이다 · 카메라)', '보유한 실물과 같은 모델.'),
         ('Nav2', 'Jazzy', '자율 주행 묶음(계획 · 제어)', '목표 좌표를 주면 경로를 짜고 따라간다(NavigateToPose 액션).'),

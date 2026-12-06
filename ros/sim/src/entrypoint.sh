@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 source /opt/ros/$ROS_DISTRO/setup.bash
-# Gazebo Harmonic이 TurtleBot3 모델의 메시를 찾는 경로.
-export GZ_SIM_RESOURCE_PATH="${GZ_SIM_RESOURCE_PATH}:$(ros2 pkg prefix turtlebot3_gazebo)/share/turtlebot3_gazebo/models"
+# Gazebo Harmonic(gz sim)이 모델 · 사진 판 재질을 찾는 곳: TurtleBot3 모델 + 이 저장소의 모델(사진 판)
+export GZ_SIM_RESOURCE_PATH="${GZ_SIM_RESOURCE_PATH}:$(ros2 pkg prefix turtlebot3_gazebo)/share/turtlebot3_gazebo/models:/sim/models"
 export TURTLEBOT3_MODEL="${TURTLEBOT3_MODEL:-waffle_pi}"   # waffle_pi(라즈베리파이 카메라) 또는 waffle(RealSense)
 
 # 카메라 · 라이다(gpu_lidar) 렌더링에 필요한 가상 디스플레이(GPU 없이 소프트웨어 OpenGL 로 그린다).

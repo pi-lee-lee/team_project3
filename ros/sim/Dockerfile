@@ -1,7 +1,10 @@
 # sim 컨테이너 실행 환경 이미지 (코드는 넣지 않는다).
 # compose 가 ros/sim/src → /sim, ros/robot/src → /robot, ros/maps → /maps 로 연결해 구동한다.
-# ROS 2 Jazzy + Gazebo Harmonic. 시뮬레이션용 목표 브리지와 워치독은 /sim 에 둔다.
-FROM ros:jazzy-ros-base
+# ROS 2 배포판은 빌드 인자 ROS_DISTRO 한 곳에서 정한다(SCENARIOS.md 3.4). 기본 jazzy + Gazebo Harmonic(gz sim).
+# 실제 터틀봇(라즈베리파이, Jazzy)과 같은 판이라 로봇 측 노드(ros/robot/src)를 그대로 쓴다(/cmd_vel 은 TwistStamped).
+ARG ROS_DISTRO=jazzy
+FROM ros:${ROS_DISTRO}-ros-base
+ARG ROS_DISTRO
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

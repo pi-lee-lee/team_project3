@@ -17,7 +17,7 @@ import sys
 
 
 sys.path.insert(0, '/sim/worlds')
-from world_spec import OBSTACLES, gap_boxes  # noqa: E402
+from world_spec import OBSTACLE_H, OBSTACLES, gap_boxes  # noqa: E402
 from gazebo import Gazebo  # noqa: E402
 
 
@@ -53,7 +53,8 @@ def main():
             if name in present:                      # 이미 놓여 있으면 그대로 둔다
                 print(f'place {n}: True already exists')
                 continue
-            print(f'place {n}: {gz.spawn(name, sdf(name, sx, sy), x, y, 0.3)}')
+            h = OBSTACLE_H.get(n, 0.6)
+            print(f'place {n}: {gz.spawn(name, sdf(name, sx, sy, h), x, y, h / 2)}')
         elif name in present:
             print(f'clear {n}: {gz.delete(name)}')
     if sys.argv[1] == 'clear':
