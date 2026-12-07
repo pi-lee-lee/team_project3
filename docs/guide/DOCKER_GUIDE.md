@@ -28,7 +28,7 @@ memory=10GB
 
 CPU별 참고:
 - **Intel·AMD (Windows, Linux, Intel Mac)**: 시뮬레이터가 그대로 실행된다.
-- **Apple Silicon Mac**: 시뮬레이션 이미지는 `compose.yaml` 에서 amd64 로 고정되어 에뮬레이션(Rosetta)으로 실행된다. 동작하지만 느리다.
+- **Apple Silicon Mac**: 이 구성의 Jazzy · Harmonic 시뮬레이터는 amd64 컨테이너로 실행되며, Apple Silicon에서는 에뮬레이션을 사용한다.
   Docker Desktop → Settings → General → "Use Rosetta for x86_64/amd64 emulation" 을 켠다.
 
 ## 2. 내려받기
@@ -164,6 +164,7 @@ macOS·Linux
 SIM_MODE=slam docker compose up -d sim             # SLAM 모드로 시뮬레이터 재시작
 docker compose exec sim /sim/tools/explore.sh       # 경유점을 돌며 지도 작성 (수 분)
 docker compose exec sim /sim/tools/save_map.sh      # ros/maps/site.* 저장 + 잡음 정리
+SIM_MAP=site docker compose up -d sim               # 저장한 SLAM 지도로 AMCL + Nav2 시작
 docker compose up -d sim                            # 기본(nav) 모드로 복귀(설계도 지도). 만든 지도로 달리려면 SIM_MAP=site
 ```
 
@@ -172,7 +173,7 @@ Windows PowerShell
 $env:SIM_MODE = "slam"; docker compose up -d sim
 docker compose exec sim /sim/tools/explore.sh
 docker compose exec sim /sim/tools/save_map.sh
-Remove-Item Env:SIM_MODE; docker compose up -d sim
+Remove-Item Env:SIM_MODE; $env:SIM_MAP = "site"; docker compose up -d sim
 ```
 
 장애물 놓기·치우기 (시뮬레이터 안의 시설에 상자를 놓는다)
@@ -184,10 +185,7 @@ docker compose exec sim /sim/tools/obstacle.sh place exit      # 비상구 앞 �
 docker compose exec sim /sim/tools/obstacle.sh clear           # 모두 치우기
 ```
 
-시뮬레이터 없이(실제 로봇 연결 등) 실행
-```bash
-docker compose up -d --scale sim=0
-```
+실제 로봇 연결 절차는 [Waffle Pi 실행 안내](WAFFLE_PI.md)를 참고한다.
 
 ## 11. 문제 해결
 

@@ -50,6 +50,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private final String url;
     private final String videoUrl;
     private final boolean compressed;
+    private final boolean renderOccupancy;
     private final Map<String, String> topics = new HashMap<>();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final ScheduledExecutorService sched = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -95,6 +96,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     public RosbridgeRobotAdapter(String code, JsonNode config) {
         this.code = code;
+        this.renderOccupancy = "occupancy".equals(config.path("mapRendering").asText());
         this.url = config.path("rosbridgeUrl").asText();
         this.videoUrl = config.path("videoUrl").asText("");
         this.compressed = !"raw".equalsIgnoreCase(config.path("imageTransport").asText("compressed"));
@@ -441,7 +443,8 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             for (int i = 0; i < cells.length; i++) {
                 cells[i] = data.get(i).asInt();
             }
-            byte[] png = MapRenderer.render(w, h, info.path("resolution").asDouble(0.05), cells);   // 화면 표시용으로 다듬은 그림
+            byte[] png = renderOccupancy ? MapRenderer.renderOccupancy(w, h, cells)
+                    : MapRenderer.render(w, h, info.path("resolution").asDouble(0.05), cells);
             JsonNode o = info.path("origin").path("position");
             synchronized (this) {
                 grid = new Grid(w, h, info.path("resolution").asDouble(0.05), o.path("x").asDouble(),

@@ -56,6 +56,8 @@ public class RobotController {
         RobotAdapter a = registry.adapterOrNull(id);
         if (a != null) {
             var s = a.state();
+            m.put("navReady", s.navReady());
+            m.put("localized", s.localized());
             m.put("pose", s.pose());
             m.put("batteryPercent", s.batteryPercent());
             m.put("frontObstacleM", s.frontObstacleM());
@@ -128,6 +130,9 @@ public class RobotController {
     /** body: {"x":1.0,"y":2.0,"yaw":0.0} (지도 좌표, rad). 제어권을 가진 사용자만. */
     @PostMapping("/api/robots/{id}/goto")
     public Map<String, Object> goTo(@PathVariable long id, @RequestBody JsonNode b, HttpServletRequest req) {
+        if (!b.path("x").isNumber() || !b.path("y").isNumber() || (b.has("yaw") && !b.path("yaw").isNumber())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "목표 좌표가 올바르지 않습니다");
+        }
         return missions.goTo(id, CurrentUser.from(req).id(), b.path("x").asDouble(), b.path("y").asDouble(),
                 b.path("yaw").asDouble(0));
     }
@@ -231,6 +236,11 @@ public class RobotController {
         if (!c.isObject()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "config 는 JSON 객체여야 합니다");
         }
+        if (c.has("map") && (!c.path("map").isTextual() || c.path("map").asText().length() > 64
+                || !c.path("map").asText().equals(c.path("map").asText().strip())))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지도 이름은 양쪽 공백 없이 64자 이내로 입력하세요");
+        if (c.has("physical") && !c.path("physical").isBoolean())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실물 여부는 참 또는 거짓이어야 합니다");
         return c.toString();
     }
 
@@ -253,12 +263,15 @@ public class RobotController {
         var lease = control.holder(r.robotId());
         m.put("control", lease == null ? null : lease.view());
         m.put("mission", missions.active(r.robotId()));
-        if (withConfig) {
-            try {
-                m.put("config", om.readTree(r.config()));
-            } catch (Exception e) {
-                m.put("config", r.config());
-            }
+        try {
+            JsonNode cfg = om.readTree(r.config());
+            m.put("map", cfg.path("map").textValue());
+            m.put("physical", cfg.path("physical").asBoolean(false));
+            if (withConfig) m.put("config", cfg);
+        } catch (Exception e) {
+            m.put("map", null);
+            m.put("physical", false);
+            if (withConfig) m.put("config", r.config());
         }
         return m;
     }

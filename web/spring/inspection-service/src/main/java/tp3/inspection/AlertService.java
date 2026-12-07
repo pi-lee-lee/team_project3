@@ -32,17 +32,18 @@ public class AlertService {
 
     public long open(Draft d) {
         return jdbc.sql("""
-                        INSERT INTO alert (type, grade, dedup_key, title, detail, point_id, x, y, ref_kind, ref_id, task_id, evidence)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                        INSERT INTO alert (type, grade, dedup_key, title, detail, point_id, x, y, ref_kind, ref_id, task_id, evidence, map)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), coalesce((SELECT map FROM inspection_point WHERE point_id = ?),
+                            (SELECT map FROM incident WHERE ? = 'incident' AND incident_id = ?)))
                         ON CONFLICT (dedup_key) WHERE state <> 'RESOLVED' DO UPDATE SET
                             state = CASE WHEN alert.grade <> 'EMERGENCY' AND EXCLUDED.grade = 'EMERGENCY' THEN 'OPEN'
                                          ELSE alert.state END,
                             grade = EXCLUDED.grade, title = EXCLUDED.title, detail = EXCLUDED.detail,
                             ref_kind = EXCLUDED.ref_kind, ref_id = EXCLUDED.ref_id, task_id = EXCLUDED.task_id,
-                            evidence = EXCLUDED.evidence, updated_at = now()
+                            map = EXCLUDED.map, evidence = EXCLUDED.evidence, updated_at = now()
                         RETURNING alert_id""")
                 .params(d.type(), d.grade(), d.dedupKey(), cut(d.title(), 200), d.detail(), d.pointId(), d.x(), d.y(),
-                        d.refKind(), d.refId(), d.taskId(), json(d.evidence()))
+                        d.refKind(), d.refId(), d.taskId(), json(d.evidence()), d.pointId(), d.refKind(), d.refId())
                 .query(Long.class).single();
     }
 
@@ -96,7 +97,7 @@ public class AlertService {
     }
 
     private static final String SELECT = """
-            SELECT a.alert_id, a.type, a.grade, a.state, a.title, a.detail, a.point_id, p.code AS point_code,
+            SELECT a.alert_id, a.map, a.type, a.grade, a.state, a.title, a.detail, a.point_id, p.code AS point_code,
                    p.name AS point_name, a.x, a.y, a.ref_kind, a.ref_id, a.task_id, a.evidence::text AS evidence,
                    a.opened_at, a.updated_at, a.acked_by, a.acked_at, a.resolved_by, a.resolved_at, a.comment
             FROM alert a LEFT JOIN inspection_point p USING (point_id)

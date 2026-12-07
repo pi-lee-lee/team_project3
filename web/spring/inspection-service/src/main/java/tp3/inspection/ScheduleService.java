@@ -125,19 +125,15 @@ public class ScheduleService {
         if (pointIds.isEmpty()) {
             throw bad("점검 지점을 하나 이상 고르세요");
         }
+        List<Map<String, Object>> selected = new ArrayList<>();
         for (Long pid : pointIds) {
             var p = points.point(pid).orElseThrow(() -> bad("없는 지점: " + pid));
             if (!(Boolean) p.get("active")) {
                 throw bad("비활성 지점: " + p.get("code"));
             }
+            selected.add(p);
         }
-        try {
-            robot.get().uri("/internal/robots/{id}", robotId).retrieve().toBodilessEntity();
-        } catch (HttpStatusCodeException e) {
-            throw bad("없는 로봇입니다");
-        } catch (Exception e) {
-            // 로봇 서비스가 잠시 안 될 때도 예약은 저장할 수 있게 한다(실행 시점에 다시 확인한다)
-        }
+        tasks.validateMap(robotId, selected);
         String kind = b.path("kind").asText("");
         if (!KINDS.contains(kind)) {
             throw bad("실행 방식은 MANUAL / ONCE / INTERVAL / DAILY / WEEKLY");

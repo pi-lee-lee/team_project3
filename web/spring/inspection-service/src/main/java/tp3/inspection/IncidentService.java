@@ -79,6 +79,7 @@ public class IncidentService {
      * 돌려주는 값: alertId, incidentId(없으면 null), duplicate.
      */
     public synchronized Map<String, Object> detect(JsonNode meta, byte[] image) {
+        String map = meta.path("map").textValue();
         String detId = meta.path("detId").asText("");
         String grade = meta.path("grade").asText("");
         double x = meta.path("x").asDouble();
@@ -92,6 +93,11 @@ public class IncidentService {
         ev.put("confidence", meta.hasNonNull("confidence") ? meta.path("confidence").asDouble() : null);
         ev.put("robotId", robotId);
 
+        // 지도를 모르는 감지는 어느 좌표인지 알 수 없어 사건(묶기 · 출동)으로 넘기지 않는다. 대신 버리지 않고 경고로 남긴다
+        if (("EMERGENCY".equals(grade) || "WARNING".equals(grade)) && (map == null || map.isBlank())) {
+            return noMapDetected(robotId, detId, grade, x, y, ev, out);
+        }
+
         if (!"EMERGENCY".equals(grade)) {
             if (!"WARNING".equals(grade)) {
                 out.put("alertId", null);
@@ -99,14 +105,14 @@ public class IncidentService {
                 out.put("duplicate", false);
                 return out;            // 정상 · 판독 불가는 기록하지 않는다
             }
-            return heatDetected(meta, image, detId, x, y, robotId, ev, out);
+            return heatDetected(meta, image, map, detId, x, y, robotId, ev, out);
         }
 
         // 같은 감지(detId)로 만든 사건이 있는가. 로봇은 같은 것을 보는 동안 같은 ID 로 계속 보고한다.
         Long existing = null;
         Long reopenOf = null;
-        var same = detId.isBlank() ? null : jdbc.sql("SELECT incident_id, state, closed_at FROM incident WHERE det_id = ?")
-                .param(detId).query().listOfRows().stream().findFirst().orElse(null);
+        var same = detId.isBlank() ? null : jdbc.sql("SELECT incident_id, state, closed_at FROM incident WHERE map = ? AND detected_by = ? AND det_id = ?")
+                .params(map, robotId, detId).query().listOfRows().stream().findFirst().orElse(null);
         if (same != null) {
             long sameId = num(same.get("incident_id"));
             if (!CLOSED.contains(String.valueOf(same.get("state")))) {
@@ -125,7 +131,7 @@ public class IncidentService {
                 out.put("duplicate", true);
                 return out;
             }
-            jdbc.sql("UPDATE incident SET det_id = det_id || ':closed:' || incident_id WHERE incident_id = ?").param(sameId).update();
+            jdbc.sql("UPDATE incident SET det_id = left(det_id, 30) || ':closed:' || incident_id WHERE incident_id = ?").param(sameId).update();
             reopenOf = sameId;
             ev.put("reopenOf", sameId);
         }
@@ -133,8 +139,8 @@ public class IncidentService {
             double r = settings.number("incident.merge_radius_m");
             existing = jdbc.sql("""
                             SELECT incident_id FROM incident
-                            WHERE state NOT IN ('RESOLVED', 'DISMISSED') AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ?
-                            ORDER BY incident_id DESC LIMIT 1""").params(x, y, r).query(Long.class).optional().orElse(null);
+                            WHERE map = ? AND state NOT IN ('RESOLVED', 'DISMISSED') AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ?
+                            ORDER BY incident_id DESC LIMIT 1""").params(map, x, y, r).query(Long.class).optional().orElse(null);
             if (existing != null) {
                 event(existing, "ROBOT", "DETECTION_REPEATED", ev, null);
             }
@@ -148,9 +154,9 @@ public class IncidentService {
 
         String mode = "AUTO".equals(settings.text("launch.mode")) ? "AUTO" : "APPROVAL";
         long id = jdbc.sql("""
-                        INSERT INTO incident (state, grade, x, y, pose_quality, detected_by, det_id, launch_mode)
-                        VALUES ('DETECTED', ?, ?, ?, ?, ?, ?, ?) RETURNING incident_id""")
-                .params(grade, x, y, meta.hasNonNull("poseQuality") ? meta.path("poseQuality").asDouble() : null, robotId,
+                        INSERT INTO incident (map, state, grade, x, y, pose_quality, detected_by, det_id, launch_mode)
+                        VALUES (?, 'DETECTED', ?, ?, ?, ?, ?, ?, ?) RETURNING incident_id""")
+                .params(map, grade, x, y, meta.hasNonNull("poseQuality") ? meta.path("poseQuality").asDouble() : null, robotId,
                         detId.isBlank() ? null : detId, mode).query(Long.class).single();
         if (image != null && image.length > 0) {
             saveImage(id, "detection", image);
@@ -169,6 +175,24 @@ public class IncidentService {
         return out;
     }
 
+    /**
+     * 지도가 지정되지 않은 로봇의 감지(비상 · 경고): 사건을 만들지 않고 출동하지 않는다.
+     * 화재 보고가 흔적 없이 사라지지 않도록 사람이 보는 경고(DETECTION_NO_MAP)로만 남긴다. 같은 로봇 · 같은 감지는 한 건으로 묶인다.
+     */
+    private Map<String, Object> noMapDetected(long robotId, String detId, String grade, double x, double y,
+                                              Map<String, Object> ev, Map<String, Object> out) {
+        String key = "nomap:" + robotId + ":" + (detId.isBlank() ? Math.round(x * 2) + ":" + Math.round(y * 2) : detId);
+        long alertId = alerts.open(new AlertService.Draft("DETECTION_NO_MAP", grade, key,
+                ("EMERGENCY".equals(grade) ? "화재" : "열원") + " 감지 · 로봇 #" + robotId + " 지도 미지정",
+                String.format("로봇에 지도가 지정되지 않아 사건을 만들지 않고 출동하지 않음 · 위치 (%.1f, %.1f) · 관리 › 로봇에서 지도를 지정하세요", x, y),
+                null, x, y, "robot", robotId, null, ev));
+        log.warn("로봇 #{} 지도 미지정 감지({}): ({}, {}) → 경고 #{} 만 남김", robotId, grade, x, y, alertId);
+        out.put("alertId", alertId);
+        out.put("incidentId", null);
+        out.put("duplicate", false);
+        return out;
+    }
+
     private long fireAlert(long id, double x, double y, String mode, String prefix, Map<String, ?> ev) {
         return alerts.open(new AlertService.Draft("FIRE_DETECTED", "EMERGENCY", "incident:" + id,
                 "화재 감지 · 사건 #" + id, prefix + String.format("위치 (%.1f, %.1f) · 투척 %s", x, y, "AUTO".equals(mode) ? "자동" : "승인 후"),
@@ -179,10 +203,10 @@ public class IncidentService {
      * 열원(경고) 감지: 그 자리에 열린 열원 경고가 있으면 이미 확인한 열원이라 다시 가지 않는다(경고는 다음 순찰에서 정상이면 풀린다).
      * 근처에 열린 사건이 있으면 그 사건에 붙인다. 아니면 열원 확인 사건(HEAT)을 만들어 로봇을 그 앞으로 보낸다.
      */
-    private Map<String, Object> heatDetected(JsonNode meta, byte[] image, String detId, double x, double y, long robotId,
+    private Map<String, Object> heatDetected(JsonNode meta, byte[] image, String map, String detId, double x, double y, long robotId,
                                              Map<String, Object> ev, Map<String, Object> out) {
         double r = settings.number("incident.merge_radius_m");
-        Long open = openHeatAlertNear(x, y);
+        Long open = openHeatAlertNear(map, x, y);
         if (open != null) {
             out.put("alertId", open);
             out.put("incidentId", null);
@@ -191,8 +215,8 @@ public class IncidentService {
         }
         Long near = jdbc.sql("""
                         SELECT incident_id FROM incident
-                        WHERE state NOT IN ('RESOLVED', 'DISMISSED') AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ?
-                        ORDER BY incident_id DESC LIMIT 1""").params(x, y, r).query(Long.class).optional().orElse(null);
+                        WHERE map = ? AND state NOT IN ('RESOLVED', 'DISMISSED') AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ?
+                        ORDER BY incident_id DESC LIMIT 1""").params(map, x, y, r).query(Long.class).optional().orElse(null);
         if (near != null) {
             out.put("alertId", null);
             out.put("incidentId", near);
@@ -200,14 +224,14 @@ public class IncidentService {
             return out;
         }
         if (!detId.isBlank()) {      // 같은 감지 ID 의 닫힌 사건이 있으면 그 ID 를 비켜 둔다(det_id 는 하나만)
-            jdbc.sql("UPDATE incident SET det_id = det_id || ':closed:' || incident_id WHERE det_id = ? AND state IN ('RESOLVED', 'DISMISSED')")
-                    .param(detId).update();
+            jdbc.sql("UPDATE incident SET det_id = left(det_id, 30) || ':closed:' || incident_id WHERE map = ? AND detected_by = ? AND det_id = ? AND state IN ('RESOLVED', 'DISMISSED')")
+                    .params(map, robotId, detId).update();
         }
         String mode = "AUTO".equals(settings.text("launch.mode")) ? "AUTO" : "APPROVAL";
         long id = jdbc.sql("""
-                        INSERT INTO incident (type, state, grade, x, y, pose_quality, detected_by, det_id, launch_mode)
-                        VALUES ('HEAT', 'DETECTED', 'WARNING', ?, ?, ?, ?, ?, ?) RETURNING incident_id""")
-                .params(x, y, meta.hasNonNull("poseQuality") ? meta.path("poseQuality").asDouble() : null, robotId,
+                        INSERT INTO incident (map, type, state, grade, x, y, pose_quality, detected_by, det_id, launch_mode)
+                        VALUES (?, 'HEAT', 'DETECTED', 'WARNING', ?, ?, ?, ?, ?, ?) RETURNING incident_id""")
+                .params(map, x, y, meta.hasNonNull("poseQuality") ? meta.path("poseQuality").asDouble() : null, robotId,
                         detId.isBlank() ? null : detId, mode).query(Long.class).single();
         if (image != null && image.length > 0) {
             saveImage(id, "detection", image);
@@ -221,28 +245,28 @@ public class IncidentService {
     }
 
     /** (x, y) 가까이(incident.merge_radius_m)에 열린 열원 경고가 있으면 그 ID. */
-    public Long openHeatAlertNear(double x, double y) {
+    public Long openHeatAlertNear(String map, double x, double y) {
         return jdbc.sql("""
-                        SELECT alert_id FROM alert WHERE type = 'HEAT_WARNING' AND state <> 'RESOLVED'
+                        SELECT alert_id FROM alert WHERE map = ? AND type = 'HEAT_WARNING' AND state <> 'RESOLVED'
                         AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ? ORDER BY alert_id DESC LIMIT 1""")
-                .params(x, y, settings.number("incident.merge_radius_m")).query(Long.class).optional().orElse(null);
+                .params(map, x, y, settings.number("incident.merge_radius_m")).query(Long.class).optional().orElse(null);
     }
 
     /** 순찰 감시가 그 자리를 정상으로 봤다: 가까운 열린 열원 경고를 푼다. 푼 개수. */
-    public int resolveHeatNear(double x, double y, String reason) {
+    public int resolveHeatNear(String map, double x, double y, String reason) {
         return jdbc.sql("""
                         UPDATE alert SET state = 'RESOLVED', resolved_by = 'SYSTEM', resolved_at = now(), updated_at = now(),
                                          comment = ?
-                        WHERE type = 'HEAT_WARNING' AND state <> 'RESOLVED' AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ?""")
-                .params(reason, x, y, settings.number("incident.merge_radius_m")).update();
+                        WHERE map = ? AND type = 'HEAT_WARNING' AND state <> 'RESOLVED' AND sqrt(power(x - ?, 2) + power(y - ?, 2)) <= ?""")
+                .params(reason, map, x, y, settings.number("incident.merge_radius_m")).update();
     }
 
     /** 순찰 감시(PatrolWatchService)가 연속으로 본 열원을 감지 보고로 넣는다. 로봇의 감지 보고와 같은 길로 간다. */
-    public Map<String, Object> watchDetected(long robotId, String grade, double x, double y, Double value, Double confidence,
+    public Map<String, Object> watchDetected(long robotId, String map, String grade, double x, double y, Double value, Double confidence,
                                              byte[] image) {
         var meta = om.createObjectNode();
         // 같은 자리(0.5m 격자) · 같은 등급이면 같은 감지 ID — 계속 보이는 동안 사건이 하나만 생긴다
-        meta.put("detId", "watch-" + robotId + "-" + grade.toLowerCase() + "-" + Math.round(x * 2) + ":" + Math.round(y * 2))
+        meta.put("map", map).put("detId", "watch-" + robotId + "-" + grade.toLowerCase() + "-" + Math.round(x * 2) + ":" + Math.round(y * 2))
                 .put("kind", "THERMAL").put("grade", grade).put("x", x).put("y", y).put("robotId", robotId).put("poseQuality", 1.0);
         if (value != null) {
             meta.put("value", value);
@@ -352,27 +376,20 @@ public class IncidentService {
 
     /** DETECTED: 대응 로봇을 골라(점검 중이면 그 작업을 멈추고) 투척 위치로 보낸다. */
     private void dispatch(long id, Map<String, Object> inc) {
-        Long robotId = inc.get("responder_id") == null ? chooseResponder(inc) : (Long) num(inc.get("responder_id"));
-        if (robotId == null) {
-            if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) {
-                fail(id, "출동시킬 로봇이 없습니다(연결된 로봇 없음)");
-            }
+        String map = (String) inc.get("map");
+        JsonNode r;
+        try { r = chooseResponder(inc); }
+        catch (org.springframework.web.client.RestClientException e) { r = null; }
+        if (r == null) {
+            String reason = "같은 지도에서 출동 가능한 로봇이 없습니다 (지도 " + map + ")";
+            if (!hasEvent(id, "DISPATCH_HELD"))
+                event(id, "SYSTEM", "DISPATCH_HELD", Map.of("reason", reason), null);
+            if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) fail(id, reason);
             return;
         }
+        long robotId = r.path("robotId").asLong();
         if (inc.get("responder_id") == null) {
             jdbc.sql("UPDATE incident SET responder_id = ?, updated_at = now() WHERE incident_id = ?").params(robotId, id).update();
-        }
-        JsonNode r;
-        try {
-            r = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
-        } catch (Exception e) {
-            return;      // 다음 틱에 다시
-        }
-        if (r == null || !r.path("connected").asBoolean()) {
-            if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) {
-                fail(id, "대응 로봇과 연결되어 있지 않습니다");
-            }
-            return;
         }
         if (r.hasNonNull("mission") && !r.path("mission").isEmpty()) {
             long busyTask = r.path("mission").path("missionId").asLong();
@@ -391,7 +408,7 @@ public class IncidentService {
         JsonNode cands;
         try {
             cands = robot.post().uri("/internal/robots/{id}/standoff", robotId).contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("targetX", inc.get("x"), "targetY", inc.get("y"),
+                    .body(Map.of("map", map, "targetX", inc.get("x"), "targetY", inc.get("y"),
                             "rangeM", heat(inc) ? settings.number("heat.check_distance_m") : settings.number("launch.range_m"),
                             "toleranceM", settings.number("launch.range_tolerance_m"), "max", 6))
                     .retrieve().body(JsonNode.class);
@@ -423,7 +440,7 @@ public class IncidentService {
         }
         try {
             robot.post().uri("/internal/missions").contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("missionId", taskId, "robotId", robotId, "kind", "RESPONSE", "waypoints", wps))
+                    .body(Map.of("missionId", taskId, "robotId", robotId, "map", map, "kind", "RESPONSE", "waypoints", wps))
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
             if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) {
@@ -439,30 +456,23 @@ public class IncidentService {
     }
 
     /** 설정된 로봇 → 없으면 연결된 로봇 가운데 한가한 것 → 그것도 없으면 연결된 아무 로봇(점검을 멈추고 보낸다). */
-    private Long chooseResponder(Map<String, Object> inc) {
-        JsonNode set = settings.get("incident.responder_robot_id");
-        if (set != null && set.isNumber()) {
-            return set.asLong();
+    private JsonNode chooseResponder(Map<String, Object> inc) {
+        String map = (String) inc.get("map");
+        if (map == null || map.isBlank()) return null;
+        Long requested = num(inc.get("responder_id"));
+        JsonNode configured = settings.get("incident.responder_robot_id");
+        if (requested == null && configured.isNumber()) requested = configured.asLong();
+        JsonNode busy = null;
+        JsonNode list = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class);
+        if (list == null) return null;
+        for (JsonNode r : list) {
+            if (!map.equals(r.path("map").textValue()) || !r.path("enabled").asBoolean()
+                    || !r.path("connected").asBoolean() || !"ROSBRIDGE".equals(r.path("adapterType").asText())) continue;
+            if (requested != null && requested != r.path("robotId").asLong()) continue;
+            if (!r.hasNonNull("mission") || r.path("mission").isEmpty()) return r;
+            if (busy == null) busy = r;
         }
-        try {
-            JsonNode list = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class);
-            Long busy = null;
-            if (list != null) {
-                for (JsonNode r : list) {
-                    if (!r.path("enabled").asBoolean() || !r.path("connected").asBoolean()
-                            || !"ROSBRIDGE".equals(r.path("adapterType").asText())) {
-                        continue;
-                    }
-                    if (!r.hasNonNull("mission") || r.path("mission").isEmpty()) {
-                        return r.path("robotId").asLong();
-                    }
-                    busy = busy == null ? r.path("robotId").asLong() : busy;
-                }
-            }
-            return busy;
-        } catch (Exception e) {
-            return null;
-        }
+        return busy;
     }
 
     /** DISPATCHED: 로봇이 투척 위치에 도착해 기다린다고(HOLDING) 알릴 때까지. */
@@ -571,7 +581,7 @@ public class IncidentService {
                 fireAlert(id, x, y, String.valueOf(inc.get("launch_mode")), "열원 확인 중 화재로 커짐 · ", Map.of("incidentId", id));
             }
             case "WARNING" -> {
-                alerts.open(new AlertService.Draft("HEAT_WARNING", "WARNING", "heat:" + Math.round(x * 2) + ":" + Math.round(y * 2),
+                alerts.open(new AlertService.Draft("HEAT_WARNING", "WARNING", "heat:" + inc.get("map") + ":" + Math.round(x * 2) + ":" + Math.round(y * 2),
                         "열원 감지 (경고)", "열원 확인 · " + res.getOrDefault("reason", "") + String.format(" · 위치 (%.1f, %.1f)", x, y),
                         null, x, y, "incident", id, null, summary));
                 close(id, "RESOLVED", "SYSTEM", "열원 확인: 과열(경고) — 사진과 함께 경고를 엶");
@@ -845,8 +855,15 @@ public class IncidentService {
 
     // ------------------------------------------------------------- 조회
     public List<Map<String, Object>> list(boolean openOnly, int limit) {
-        return jdbc.sql("SELECT * FROM incident" + (openOnly ? " WHERE state NOT IN ('RESOLVED', 'DISMISSED')" : "")
-                        + " ORDER BY incident_id DESC LIMIT ?").param(Math.max(1, Math.min(limit, 200))).query().listOfRows()
+        return list(openOnly, limit, null);
+    }
+
+    public List<Map<String, Object>> list(boolean openOnly, int limit, String map) {
+        String sql = "SELECT * FROM incident WHERE true" + (openOnly ? " AND state NOT IN ('RESOLVED', 'DISMISSED')" : "")
+                + (map == null ? "" : " AND map = :map") + " ORDER BY incident_id DESC LIMIT :limit";
+        var query = jdbc.sql(sql).param("limit", Math.max(1, Math.min(limit, 200)));
+        if (map != null) query = query.param("map", map);
+        return query.query().listOfRows()
                 .stream().map(this::view).toList();
     }
 
@@ -884,6 +901,7 @@ public class IncidentService {
 
     private Map<String, Object> view(Map<String, Object> r) {
         Map<String, Object> m = new LinkedHashMap<>();
+        m.put("map", r.get("map"));
         m.put("incidentId", r.get("incident_id"));
         m.put("type", r.get("type"));
         m.put("state", r.get("state"));

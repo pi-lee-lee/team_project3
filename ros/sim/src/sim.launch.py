@@ -133,6 +133,8 @@ def generate_launch_description():
     # 벽 위치가 똑같다. site 는 Gazebo Classic 때 SLAM 으로 만든 지도로, Harmonic 월드와 군데군데 어긋나(C2 동쪽 벽 윗부분 ·
     # 선반 몸통이 없음) 벽이 '새 장애물'로 잡히고 위치 추정이 밀렸다. site 는 지우지 않고 남겨 둔다(SIM_MAP=site 로 쓸 수 있다)
     map_name = os.environ.get('SIM_MAP', 'reference')
+    if map_name not in ('reference', 'site'):
+        raise RuntimeError(f'SIM_MAP은 reference 또는 site여야 합니다: {map_name}')
     map_yaml = f'/maps/{map_name}.yaml' if mode == 'nav' else '/maps/reference.yaml'
     if not os.path.exists(map_yaml):
         raise RuntimeError(f'지도가 없습니다: {map_yaml} (SIM_MAP 은 reference 또는 site)')
@@ -179,7 +181,7 @@ def generate_launch_description():
     rosapi = Node(package='rosapi', executable='rosapi_node', name='rosapi')   # 토픽 목록 조회(제공 기능 확인)
     video = Node(package='web_video_server', executable='web_video_server', name='web_video_server',
                  parameters=[{'port': 8080, 'address': '0.0.0.0'}])
-    # 로봇 측 노드(ros/robot/src → /robot): 실제 로봇에도 같은 노드를 둔다
+    # 시뮬레이션의 Jazzy 속도 명령과 시작 자세를 처리하는 노드
     bridge = ExecuteProcess(cmd=['python3', '/robot/nav2_goal_bridge.py'], output='screen',
                             additional_env={'SIM_MODE': mode})
     watchdog = ExecuteProcess(cmd=['python3', '/robot/cmd_vel_watchdog.py'], output='screen')

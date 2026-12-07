@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'scripts'))
-from e2e_test import ENV, Client   # noqa: E402
+from e2e_test import ENV, SIM_ROBOT_CODE, Client, connected_sim_robot   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[4]
 POINTS = {   # world_spec.POINTS 와 같은 값
@@ -46,11 +46,11 @@ def login(user, pw):
 
 def setup(admin):
     s, pts = admin.get('/api/admin/points')
-    by_code = {p['code']: p for p in pts}
+    by_code = {p['code']: p for p in pts if p.get('map') == 'sim'}
     ids = {}
     for code, p in POINTS.items():
         if code not in by_code:
-            s, d = admin.post('/api/admin/points', {'code': code, 'name': p['name'], 'description': '소화기 모델 시험용 사진 판',
+            s, d = admin.post('/api/admin/points', {'code': code, 'map': 'sim', 'name': p['name'], 'description': '소화기 모델 시험용 사진 판',
                                                     'x': p['x'], 'y': p['y'], 'yawDeg': p['yawDeg']})
             if s not in (200, 201):
                 sys.exit(f'지점 {code} 만들기 실패 ({s}): {d}')
@@ -74,8 +74,10 @@ def main():
     if '--setup' in sys.argv:
         return
     user = login('user1', 'User1234!')
-    s, robots = user.get('/api/robots')
-    rid = next(r['robotId'] for r in robots if r['connected'] and r['adapterType'] == 'ROSBRIDGE')
+    robot = connected_sim_robot(user)
+    if robot is None:
+        sys.exit(f'사용 가능한 시뮬레이션 로봇 {SIM_ROBOT_CODE}이 없습니다')
+    rid = robot['robotId']
     ok = True
     try:
         for state, exp in CASES:

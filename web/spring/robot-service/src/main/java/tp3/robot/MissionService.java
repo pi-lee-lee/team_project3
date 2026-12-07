@@ -99,14 +99,14 @@ public class MissionService {
     }
 
     // ------------------------------------------------------------- 요청
-    public synchronized Map<String, Object> submit(long missionId, long robotId, String kind, List<Waypoint> waypoints) {
+    public synchronized Map<String, Object> submit(long missionId, long robotId, String map, String kind, List<Waypoint> waypoints) {
         boolean response = "RESPONSE".equals(kind);
         var existing = repo.mission(missionId);
         if (existing.isPresent()) {
             return Map.of("missionId", missionId, "state", existing.get().state(), "duplicate", true);
         }
         repo.robot(robotId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "로봇이 없습니다"));
-        RobotAdapter adapter = registry.adapter(robotId);
+        RobotAdapter adapter = registry.adapterOnMap(robotId, map);
         if (runningByRobot.containsKey(robotId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇이 다른 점검 작업을 수행 중입니다");
         }
@@ -227,11 +227,15 @@ public class MissionService {
                             Map.of("pointId", wp.pointId(), "code", wp.code(), "reasonCode", code, "reason", why,
                                     "recoveries", result.recoveries()));
                     // 진입 불가(통로 막힘)는 로봇이 막힌 곳 가까이 가서 알게 되므로 그 자리 사진을 근거로 함께 올린다.
-                    // 복구 동작(후진 · 회전) 뒤라 로봇이 아무 쪽이나 보고 멈춰 있으므로, 제자리에서 목적지 쪽으로만 돌린 뒤 찍는다
-                    // (막은 물건은 로봇과 목적지 사이에 있다). 관제가 사진을 보고 판단한다.
+                    // 자동 회전이 허용된 로봇은 목적지 쪽으로 돌고, 그 외에는 멈춘 방향 그대로 찍는다.
                     byte[] evidence = null;
                     if (blocked) {
-                        faceToward(a, wp.x(), wp.y());
+                        if (registry.autoTurnAllowed(run.robotId)) {
+                            faceToward(a, wp.x(), wp.y());
+                        } else {
+                            log.info("미션 {} 로봇 {}: physical이 false로 명시되지 않아 진입 불가 사진을 현재 방향에서 촬영합니다",
+                                    id, run.robotId);
+                        }
                         Thread.sleep(1500);   // 정지 후 영상 안정화
                         evidence = snapshotOrNull(a);
                     }
@@ -403,6 +407,9 @@ public class MissionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "투척 위치에서 대기 중인 미션이 아닙니다");
         }
         RobotAdapter a = registry.adapter(run.robotId);
+        if (!registry.autoTurnAllowed(run.robotId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "실물 로봇은 조준 회전을 하지 않습니다");
+        }
         var start = a.state().pose();
         if (start == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 방향(odom)을 알 수 없습니다");
@@ -499,12 +506,24 @@ public class MissionService {
         if (!control.isHolder(robotId, userId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "제어권을 먼저 획득하세요");
         }
+        RobotAdapter adapter = registry.adapter(robotId);
+        var state = adapter.state();
+        if (!state.connected() || !Boolean.TRUE.equals(state.navReady()) || !Boolean.TRUE.equals(state.localized())
+                || adapter.mapInfo() == null || adapter.mapView().pose() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "연결, 지도, Nav2와 현재 위치를 확인하세요");
+        }
         cancelManual(robotId);
-        String goalId = "manual-" + System.currentTimeMillis();
-        Map<String, Object> g = new java.util.HashMap<>(Map.of("goalId", goalId, "x", x, "y", y, "yaw", yaw,
+        String goalId = "manual-" + java.util.UUID.randomUUID();
+        Map<String, Object> g = new ConcurrentHashMap<>(Map.of("goalId", goalId, "x", x, "y", y, "yaw", yaw,
                 "state", "SENT", "reason", ""));
         manualGoals.put(robotId, g);
-        registry.adapter(robotId).sendGoal(goalId, x, y, yaw);
+        try {
+            adapter.sendGoal(goalId, x, y, yaw);
+        } catch (RuntimeException e) {
+            g.put("state", "ABORTED");
+            g.put("reason", "로봇으로 목표를 전송하지 못했습니다");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "로봇으로 목표를 전송하지 못했습니다", e);
+        }
         control.touch(robotId, userId);
         return g;
     }

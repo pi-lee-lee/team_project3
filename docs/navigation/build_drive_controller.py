@@ -446,8 +446,8 @@ def bottom(y):
 
 def build():
     S.text(24, 46, '주행 제어기 설명서', 26, 700)
-    S.text(24, 72, '목표 하나가 경로가 되고 속도 명령이 되는 과정, 길이 좁아지거나 막혔을 때의 동작. 시뮬레이션(Nav2 Humble, TurtleBot3 Waffle Pi) 기준이고 '
-                   '값은 코드 · 설정 · 반복 시험에서 가져왔다.', 13, 400, SUB)
+    S.text(24, 72, 'Gazebo Harmonic의 TurtleBot3 Waffle Pi에서 Nav2 Jazzy가 목표를 경로와 속도 명령으로 바꾸는 과정을 설명한다. '
+                   '주행 측정값은 Humble 시절의 반복 시험 기록에서 가져왔다.', 13, 400, SUB)
     y = 92
     for fn, h in ((flow, 318), (site, 716), (helpers, 452), (failure, 372), (bottom, 610)):
         fn(y)

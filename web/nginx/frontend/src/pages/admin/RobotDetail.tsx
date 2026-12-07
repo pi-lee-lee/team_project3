@@ -29,6 +29,8 @@ export default function RobotDetail() {
 
       <Group header="상태">
         <Row title="연결" detail={<span className={r.connected ? 'ok' : 'bad'}>{r.connected ? '연결됨' : '연결 안 됨'}</span>} />
+        <Row title="지도" detail={r.map || '미지정'} />
+        <Row title="실물 로봇" detail={r.physical ? '예' : '아니요'} />
         <Row title="어댑터" detail={r.adapterType} />
         <Row title="사용" detail={r.enabled ? '사용' : '비활성'} />
         {battery !== undefined && battery !== null && <Row title="배터리" detail={`${Math.round(battery)}%`} />}

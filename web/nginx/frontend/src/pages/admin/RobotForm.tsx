@@ -28,6 +28,8 @@ export default function RobotForm() {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [adapterType, setAdapterType] = useState<RobotSummary['adapterType']>('ROSBRIDGE');
+  const [map, setMap] = useState('');
+  const [physical, setPhysical] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [config, setConfig] = useState(JSON.stringify(SIM_CONFIG, null, 2));
   const [loaded, setLoaded] = useState(!robotId);
@@ -39,7 +41,10 @@ export default function RobotForm() {
     setName(robot.name);
     setAdapterType(robot.adapterType);
     setEnabled(robot.enabled);
-    setConfig(JSON.stringify(robot.config ?? {}, null, 2));
+    const { map: savedMap, physical: savedPhysical, ...connection } = robot.config ?? {};
+    setMap(typeof savedMap === 'string' ? savedMap : '');
+    setPhysical(savedPhysical === true);
+    setConfig(JSON.stringify(connection, null, 2));
     setLoaded(true);
   }, [robot, loaded]);
 
@@ -49,7 +54,8 @@ export default function RobotForm() {
   const save = () => act.run(async () => {
     let cfg: unknown;
     try { cfg = JSON.parse(config); } catch { throw new Error('연결 설정이 올바른 JSON 이 아닙니다'); }
-    const saved = await api.saveRobot({ robotId, code: robotId ? undefined : code, name, adapterType, config: cfg, enabled });
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('연결 설정은 JSON 객체여야 합니다');
+    const saved = await api.saveRobot({ robotId, code: robotId ? undefined : code, name, adapterType, config: { ...cfg, map: map.trim(), physical }, enabled });
     nav(robotId ? `/admin/robots/${robotId}` : saved?.robotId ? `/admin/robots/${saved.robotId}` : '/admin/robots');
   });
 
@@ -76,6 +82,8 @@ export default function RobotForm() {
               { value: 'MOCK', label: 'MOCK', sub: 'ROS 없이 시험' },
             ]} />
         </Field>
+        <Field label="지도 이름"><input value={map} maxLength={64} onChange={e => setMap(e.target.value)} /></Field>
+        <Field label="실물 로봇"><Switch label="실물 로봇" checked={physical} onChange={setPhysical} /></Field>
         <Field label="사용"><Switch label="사용" checked={enabled} onChange={setEnabled} /></Field>
       </Group>
 

@@ -54,7 +54,9 @@ Nav2 가 결국 실패하면 비용 지도의 오래된 표시를 지우고 현�
 import json
 import math
 import os
+import re
 import time
+from dataclasses import asdict, dataclass, field
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist, TwistStamped
@@ -62,6 +64,7 @@ from tf2_ros import Buffer, TransformListener
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from nav_msgs.srv import GetMap
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rclpy.action import ActionClient
@@ -83,8 +86,7 @@ ESCAPE_REAR_MIN = 0.22    # 나아가는 쪽(±35도) 라이다 거리가 이 �
 ESCAPE_CLEAR = 0.40       # 사방 라이다 최소 거리가 이만큼 되면(충돌 구역 0.22 를 넉넉히 벗어나면) 그만 간다(m)
 MAX_RETRIES = 3           # Nav2 목표가 실패했을 때 다시 보내는 횟수
 # 바퀴 명령 형식: ROS 2 Jazzy(실제 터틀봇 · Jazzy 시뮬레이션)는 /cmd_vel 이 TwistStamped, Humble 은 Twist.
-# 제어기 출력(/cmd_vel_nav)도 같은 형식이다(Nav2 enable_stamped_cmd_vel). CMD_VEL_STAMPED=0 이면 Twist.
-STAMPED = os.environ.get('CMD_VEL_STAMPED', '1') != '0'
+# 제어기 출력(/cmd_vel_nav)도 같은 형식이다(Nav2 enable_stamped_cmd_vel). 시뮬레이션에서 CMD_VEL_STAMPED=0 이면 Twist.
 EXIT_STALL_SEC = 5.0      # 비상구 앞 구역 안에서 이만큼 목표에 가까워지지 못하면 막힌 것으로 보고 바로 끝낸다
 EXIT_APPROACH_DIST = 1.0  # 비상구 앞에서 막히면 앞 장애물까지 이 거리가 될 때까지 천천히 다가간 뒤 끝낸다(근거 사진 거리, m)
 EXIT_APPROACH_SPEED = 0.08
@@ -102,7 +104,31 @@ SHADOW_WALL_TOL = 0.15    # 저장 지도의 벽에서 이 안에 찍힌 점은 
 SHADOW_STEP = 0.05
 SHADOW_DEPTH = 0.3        # 보인 면에서 뒤로(면에 수직으로) 채우는 깊이(m) = 장애물의 몸통으로 보는 두께. 지도의 벽을 만나면 거기서 멈춘다
 SHADOW_GOAL_CLEAR = 0.45  # 목표(계획 경로의 끝) 둘레 이 안은 뒤쪽 표시를 찍지 않는다(목표가 충돌 구역이 되면 계획이 거부된다)
-MODE = os.environ.get('SIM_MODE', 'nav')
+PHYSICAL = os.environ.get('ROBOT_PLATFORM') == 'waffle_pi_jazzy'
+STAMPED = PHYSICAL or os.environ.get('CMD_VEL_STAMPED', '1') != '0'
+MODE = 'nav' if PHYSICAL else os.environ.get('SIM_MODE', 'nav')
+
+
+@dataclass
+class LocalizationDiagnostics:
+    map_received: int = 0
+    map_from_service: int = 0
+    last_map_received_ns: int | None = None
+    map_published: int = 0
+    pose_published: int = 0
+    tf_status: str = 'not_checked'
+    tf_counts: dict = field(default_factory=dict)
+    now_ns: int | None = None
+    tf_stamp_ns: int | None = None
+    tf_age_ns: int | None = None
+    last_lookup_error: str | None = None
+
+    def record_tf(self, status, now_ns, stamp_ns=None):
+        self.tf_status = status
+        self.tf_counts[status] = self.tf_counts.get(status, 0) + 1
+        self.now_ns = now_ns
+        self.tf_stamp_ns = stamp_ns
+        self.tf_age_ns = None if stamp_ns is None else now_ns - stamp_ns
 
 
 def path_length(path):
@@ -113,13 +139,19 @@ def path_length(path):
 class Bridge(Node):
     def __init__(self):
         super().__init__('inspection_goal_bridge')
+        self.diag = None
+        if PHYSICAL and os.environ.get('WAFFLE_BRIDGE_DIAGNOSTICS') == '1':
+            self.diag = LocalizationDiagnostics()
+            self.diag_last_state = None
+            self.diag_last_log = 0.0
         self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.clear_global = self.create_client(ClearEntireCostmap, '/global_costmap/clear_entirely_global_costmap')
         self.clear_local = self.create_client(ClearEntireCostmap, '/local_costmap/clear_entirely_local_costmap')
         self.status_pub = self.create_publisher(String, '/inspection/goal_status', 10)
         self.bridge_pub = self.create_publisher(String, '/inspection/bridge_status', 10)
-        self.init_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
+        if not PHYSICAL:
+            self.init_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
         self.create_subscription(String, '/inspection/goal', self.on_goal, 10)
         self.create_subscription(String, '/inspection/goal_cancel', self.on_cancel, 10)
         self.create_subscription(Odometry, '/odom', self.on_odom, 10)
@@ -141,10 +173,17 @@ class Bridge(Node):
         self.create_timer(0.2, self.publish_drive_plan)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.map_msg = None
-        self.create_subscription(OccupancyGrid, '/map', lambda m: setattr(self, 'map_msg', m), latched)
+        if PHYSICAL:
+            self.map_client = self.create_client(GetMap, '/map_server/map')
+            self.map_request = None
+            self.map_retry_at = 0.0
+        self.create_subscription(OccupancyGrid, '/map', self.on_map, latched)
         self.map_pub = self.create_publisher(OccupancyGrid, '/inspection/map', 1)
-        self.create_timer(5.0, lambda: self.map_msg is not None and self.map_pub.publish(self.map_msg))
+        self.create_timer(5.0, self.publish_map)
         self.scan_map_pub = self.create_publisher(String, '/inspection/scan_map', 5)
+        if PHYSICAL:
+            self.pending_scan = None
+            self.create_timer(0.05, self.retry_scan)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         # 지나지 못하는 자리 피하기
         self.plan = []                      # 최근 계획 경로 [(x, y)]
@@ -157,10 +196,11 @@ class Bridge(Node):
         self.rear_min = 9.0                 # 뒤쪽 라이다 최소 거리
         self.scan_min = 9.0                 # 사방 라이다 최소 거리
         self.scan_polar = []                # 최근 스캔 [(로봇 기준 각, 거리)]
-        self.cmd_pub = self.create_publisher(TwistStamped if STAMPED else Twist, '/cmd_vel', 10)
-        self.create_timer(0.1, self.escape_step)
-        self.approach = None                # 비상구 앞에서 막힌 뒤 근거 사진 거리까지 다가가는 중 {'g', 'until'}
-        self.create_timer(0.1, self.approach_step)
+        if not PHYSICAL:
+            self.cmd_pub = self.create_publisher(TwistStamped if STAMPED else Twist, '/cmd_vel', 10)
+            self.create_timer(0.1, self.escape_step)
+            self.approach = None                # 비상구 앞에서 막힌 뒤 근거 사진 거리까지 다가가는 중 {'g', 'until'}
+            self.create_timer(0.1, self.approach_step)
         self.new_hits = []                  # 저장 지도에 없는 장애물에 닿은 라이다 점 [(x, y)] (최근 스캔)
         self.fill, self.shadow_at = set(), 0.0   # 새 장애물의 몸통으로 채운 칸 {(cx, cy)} (지도 격자 좌표)
         self.shadow_off = False             # 계획이 실패해 이번 목표 동안 뒤쪽 표시를 껐는가
@@ -177,7 +217,8 @@ class Bridge(Node):
         self.create_subscription(String, '/inspection/keepout', self.on_keepout, 5)
         self.keepout_pub = self.create_publisher(OccupancyGrid, '/inspection/keepout_map', latched)
         self.create_timer(1.0, self.publish_keepout)
-        self.create_timer(0.5, self.check_exit_stall)
+        if not PHYSICAL:
+            self.create_timer(0.5, self.check_exit_stall)
         self.get_logger().info(f'goal bridge ready (mode={MODE})')
 
     # ------------------------------------------------------------ 지나지 못하는 자리 피하기
@@ -246,7 +287,7 @@ class Bridge(Node):
     def start_escape(self, xy, idle=False):
         """막힌 자리에서 빠져나오기 시작한다: 가까운 장애물에서 멀어지는 쪽으로 ESCAPE_DIST 만큼(그쪽 정보가 없으면 지나온 길로).
         idle=True 는 Nav2 목표가 끝난 뒤(재시도 전)에 부른 것이다."""
-        if self.escape:
+        if PHYSICAL or self.escape:
             return False
         try:
             t = self.tf_buffer.lookup_transform('map', 'base_footprint', Time()).transform.rotation
@@ -373,7 +414,8 @@ class Bridge(Node):
         grid.header.frame_id = m.header.frame_id
         grid.header.stamp = self.get_clock().now().to_msg()
         grid.info = m.info
-        data = [0] * (w * h)
+        # 실기에서는 가상 장애물 층의 바닥 값이 원본의 미확인 영역을 열지 않게 한다.
+        data = [-1 if v < 0 else 0 for v in m.data] if PHYSICAL else [0] * (w * h)
         for cx, cy in cells:
             if 0 <= cx < w and 0 <= cy < h:
                 data[cy * w + cx] = 100
@@ -381,6 +423,60 @@ class Bridge(Node):
         self.block_pub.publish(grid)
 
     # ------------------------------------------------------------ 상태
+    def on_map(self, msg):
+        self.map_msg = msg
+        if self.diag:
+            self.diag.map_received += 1
+            self.diag.last_map_received_ns = self.get_clock().now().nanoseconds
+
+    def publish_map(self):
+        if self.map_msg is not None:
+            self.map_pub.publish(self.map_msg)
+            if self.diag:
+                self.diag.map_published += 1
+
+    def fetch_initial_map(self):
+        now = time.monotonic()
+        future = self.map_request
+        if future is None:
+            if self.map_msg is None and now >= self.map_retry_at and self.map_client.service_is_ready():
+                self.map_retry_at = now + 5.0
+                try:
+                    self.map_request = self.map_client.call_async(GetMap.Request())
+                except RuntimeError as exc:
+                    self.get_logger().warn(f'GetMap request failed: {exc}')
+            return
+        # 토픽으로 먼저 받은 지도는 늦게 도착한 서비스 응답으로 덮지 않는다.
+        if self.map_msg is not None or not future.done():
+            if self.map_msg is not None or now >= self.map_retry_at:
+                self.map_client.remove_pending_request(future)
+                self.map_request = None
+            return
+        self.map_request = None
+        try:
+            grid = future.result().map
+        except Exception as exc:
+            self.get_logger().warn(f'GetMap failed: {exc}')
+            return
+        info = grid.info
+        if (grid.header.frame_id == 'map' and info.resolution > 0 and
+                0 < len(grid.data) == info.width * info.height):
+            self.map_msg = grid
+            if self.diag:
+                self.diag.map_from_service += 1
+            self.publish_map()
+
+    def log_localization(self):
+        diag = self.diag
+        map_status = 'map_missing' if self.map_msg is None else 'map_received'
+        state = (map_status, diag.tf_status, self.localized)
+        now = time.monotonic()
+        if state == self.diag_last_state and now - self.diag_last_log < 10.0:
+            return
+        self.diag_last_state, self.diag_last_log = state, now
+        report = dict(asdict(diag), map_status=map_status, localized=self.localized)
+        self.get_logger().info('WAFFLE_DIAG ' + json.dumps(report, ensure_ascii=False))
+
     def on_odom(self, msg):
         x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
         if self.goal and self.last_xy:
@@ -393,7 +489,7 @@ class Bridge(Node):
     def tick(self):
         ready = self.nav.server_is_ready()
         # AMCL 은 초기 위치를 받아야 map 좌표를 낸다. Nav2 는 map 좌표가 있어야 준비되므로 기다리지 않고 보낸다.
-        if MODE == 'nav' and not self.localized and self.init_tries < 120 and self.count_subscribers('/initialpose') > 0:
+        if not PHYSICAL and MODE == 'nav' and not self.localized and self.init_tries < 120 and self.count_subscribers('/initialpose') > 0:
             # 실제 로봇에서는 사람이 초기 위치를 지정한다. 시뮬레이션은 충전 위치(0,0)에서 시작한다.
             p = PoseWithCovarianceStamped()
             p.header.frame_id = 'map'
@@ -403,7 +499,12 @@ class Bridge(Node):
             p.pose.covariance[35] = 0.05
             self.init_pub.publish(p)
             self.init_tries += 1
+        if PHYSICAL:
+            self.fetch_initial_map()
+            self.localized = self.map_msg is not None and self.current_map_tf() is not None
         self.bridge_pub.publish(String(data=json.dumps({'navReady': ready, 'localized': self.localized})))
+        if self.diag:
+            self.log_localization()
         g = self.goal
         if g and g.get('handle') and time.monotonic() - g['progress_at'] > NO_PROGRESS_SEC:
             self.get_logger().warn('no progress → cancel')
@@ -411,10 +512,30 @@ class Bridge(Node):
             g['handle'].cancel_goal_async()
             g['progress_at'] = time.monotonic()
 
-    def publish_map_pose(self):
+    def current_map_tf(self):
         try:
             t = self.tf_buffer.lookup_transform('map', 'base_footprint', Time())
-        except Exception:   # 지도·위치 추정이 아직 없음
+        except Exception as exc:
+            if self.diag:
+                self.diag.record_tf('tf_lookup_failed', self.get_clock().now().nanoseconds)
+                self.diag.last_lookup_error = f'{type(exc).__name__}: {exc}'
+            return None
+        if PHYSICAL:
+            now = self.get_clock().now()
+            stamp = Time.from_msg(t.header.stamp)
+            age = (now - stamp).nanoseconds
+            if abs(age) > 2_000_000_000:
+                if self.diag:
+                    status = 'tf_too_old' if age > 0 else 'tf_in_future'
+                    self.diag.record_tf(status, now.nanoseconds, stamp.nanoseconds)
+                return None
+            if self.diag:
+                self.diag.record_tf('ok', now.nanoseconds, stamp.nanoseconds)
+        return t
+
+    def publish_map_pose(self):
+        t = self.current_map_tf()
+        if t is None:
             return
         p = PoseStamped()
         p.header.frame_id = 'map'
@@ -423,6 +544,8 @@ class Bridge(Node):
         p.pose.position.y = t.transform.translation.y
         p.pose.orientation = t.transform.rotation
         self.map_pose_pub.publish(p)
+        if self.diag:
+            self.diag.pose_published += 1
         if not self.escape:                  # 지나온 길(물러나는 동안은 쌓지 않는다)
             xy = (p.pose.position.x, p.pose.position.y)
             if not self.trail or math.hypot(xy[0] - self.trail[-1][0], xy[1] - self.trail[-1][1]) >= 0.05:
@@ -466,11 +589,34 @@ class Bridge(Node):
 
     def on_scan(self, scan):
         """스캔이 찍힌 시각의 TF(map → 라이다)로 점을 지도 좌표로 바꿔 보낸다."""
+        if PHYSICAL:
+            self.retry_scan()
+            if self.pending_scan is None:
+                self.pending_scan = scan
+                self.scan_deadline = time.monotonic() + 0.2
+            return
         try:
             t = self.tf_buffer.lookup_transform('map', scan.header.frame_id, Time.from_msg(scan.header.stamp),
                                                 timeout=Duration(seconds=0.1))
         except Exception:
             return
+        self.project_scan(scan, t)
+
+    def retry_scan(self):
+        scan = self.pending_scan
+        if scan is None:
+            return
+        if time.monotonic() >= self.scan_deadline:
+            self.pending_scan = None
+            return
+        try:
+            t = self.tf_buffer.lookup_transform('map', scan.header.frame_id, Time.from_msg(scan.header.stamp))
+        except Exception:
+            return
+        self.pending_scan = None
+        self.project_scan(scan, t)
+
+    def project_scan(self, scan, t):
         tx, ty = t.transform.translation.x, t.transform.translation.y
         q = t.transform.rotation
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
@@ -594,12 +740,31 @@ class Bridge(Node):
         p.pose.orientation.z, p.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         return p
 
+    def physical_goal_error(self, goal):
+        goal_id = goal['goalId']
+        # MissionService의 일반 점검 목표는 <작업 ID>-<지점 순번> 형식이다.
+        if not (goal_id.startswith('manual-') or re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*', goal_id)):
+            return '실기에서는 관제 지도 목표와 일반 점검 목표만 받습니다'
+        m = self.map_msg
+        if m is None or self.current_map_tf() is None:
+            return '지도 또는 현재 위치 없음: RViz에서 초기 위치를 지정하세요'
+        if not all(math.isfinite(goal[k]) for k in ('x', 'y', 'yaw')):
+            return '유효하지 않은 목표 좌표'
+        info = m.info
+        col = math.floor((goal['x'] - info.origin.position.x) / info.resolution)
+        row = math.floor((goal['y'] - info.origin.position.y) / info.resolution)
+        if not (0 <= col < info.width and 0 <= row < info.height):
+            return '지도 밖의 목적지입니다'
+        if m.data[row * info.width + col] != 0:
+            return '벽이나 미확인 영역입니다. 빈 바닥을 선택하세요'
+        return None
+
     def on_goal(self, msg):
         try:
             d = json.loads(msg.data)
             g = {'goalId': str(d['goalId']), 'x': float(d['x']), 'y': float(d['y']), 'yaw': float(d.get('yaw', 0.0))}
             z = d.get('exitZone')
-            if isinstance(z, list) and len(z) == 4:
+            if not PHYSICAL and isinstance(z, list) and len(z) == 4:
                 x1, y1, x2, y2 = (float(v) for v in z)
                 g['exit_zone'] = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
         except (ValueError, KeyError, TypeError) as e:
@@ -608,6 +773,11 @@ class Bridge(Node):
         if self.goal and self.goal['goalId'] == g['goalId']:
             self.report(self.goal, 'ACTIVE')       # 같은 목표 재전송: 새로 시작하지 않는다
             return
+        if PHYSICAL:
+            problem = self.physical_goal_error(g)
+            if problem:
+                self.report(g, 'ABORTED', 'PREFLIGHT_FAILED', problem)
+                return
         if self.goal:
             old = self.goal
             old['preempted'] = True
@@ -644,10 +814,9 @@ class Bridge(Node):
             self.goal = None if self.goal is g else self.goal
             return
         g['handle'] = h
-        if g.get('preempted'):
+        if g.get('preempted') or g['user_cancel']:
             h.cancel_goal_async()
-            return
-        if not g['retried']:
+        elif not g['retried']:
             self.report(g, 'ACTIVE')
         h.get_result_async().add_done_callback(lambda f, g=g: self.on_result(f, g))
 
@@ -674,6 +843,8 @@ class Bridge(Node):
                         detoured=detoured, **extra)
         elif g['user_cancel']:
             self.report(g, 'CANCELED', 'CANCELED', '취소 요청', **extra)
+        elif PHYSICAL:
+            self.report(g, 'ABORTED', 'NAV_FAILED', 'Nav2가 목적지 이동을 완료하지 못했습니다', **extra)
         elif self.in_exit_zone(g):
             self.exit_blocked(g, 'goal failed')
             return

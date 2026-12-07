@@ -185,12 +185,12 @@
 | 시뮬레이션 이미지 `ros/sim/Dockerfile` | `ros:humble-ros-base` + `ros-humble-*` | `ros:${ROS_DISTRO}-ros-base` + `ros-${ROS_DISTRO}-*`, `ros-gz` |
 | 시뮬레이터 | Gazebo Classic 11 (`gazebo_ros`) | Gazebo Harmonic(`gz sim`). 로봇 생성 `ros_gz_sim create`, 토픽은 `ros_gz_bridge`(TurtleBot3 Jazzy 설정), 카메라는 `ros_gz_image` |
 | 월드 `world_spec.py` | 플러그인 `gazebo_ros_state`, `model://ground_plane · sun`, 사진 판 `.material` 스크립트 | Harmonic 시스템 플러그인(Physics · UserCommands · SceneBroadcaster · Sensors · Imu), 땅 · 해 직접 정의, 사진 판 PBR 텍스처 |
-| 시뮬레이션 도구(`gz.py` · `obstacle.py` · `nav_soak.py`) | `/spawn_entity` · `/delete_entity` · `/gazebo/set_entity_state` | `/world/factory/create` · `remove` · `set_pose`(`ros_gz_interfaces`), 모델 목록은 `gz model --list` |
+| 시뮬레이션 도구(`gazebo.py` · `obstacle.py` · `nav_soak.py`) | `/spawn_entity` · `/delete_entity` · `/gazebo/set_entity_state` | `/world/factory/create` · `remove` · `set_pose`(`ros_gz_interfaces`), 모델 목록은 `gz model --list` |
 | Nav2 설정 `nav2_params.yaml` | Humble 기준 | 플러그인 이름 `::`, `recoveries_server` → `behavior_server`, `plugin_lib_names` 삭제 · `navigators` 명시, `enable_stamped_cmd_vel`, 새 서버(`velocity_smoother` · `collision_monitor` · `docking_server` · `route_server`) 설정, 행동 트리 `BTCPP_format="4"`. 튜닝값(Theta* · MPPI · 팽창 · AMCL)은 그대로 |
 | 실행 스크립트 | `source /opt/ros/humble/setup.bash` | `source /opt/ros/$ROS_DISTRO/setup.bash` |
 | 시뮬레이션 오도메트리 | Classic 바퀴 계산(정확) | Harmonic 바퀴 계산(DiffDrive)은 회전 · 빠져나오기 때 바퀴가 헛돌아 방향이 크게 틀어졌다(e2e 한 번에 67°). AMCL 오차 계수 0.05(시뮬레이션 odom 이 정확하다는 전제)로는 따라잡지 못해 위치가 1m 넘게 밀렸다 → 바퀴 구동은 DiffDrive 그대로, odom 은 Gazebo OdometryPublisher(로봇의 실제 움직임)로 낸다(`SIM_TRUE_ODOM`). 위치 추정 오차 4~6cm |
 | 시뮬레이션 저장 지도 | `site`(Classic 에서 SLAM) | 기본을 설계도 지도 `reference`(`world_spec.py`, 월드와 같은 정의)로(`SIM_MAP`). `site` 는 Harmonic 월드와 어긋나(C2 동쪽 벽 윗부분 · 선반 몸통 없음) 벽이 새 장애물로 잡히고 위치 추정이 0.6~1.2m 밀렸다. `site` 는 남겨 둔다 |
-| 시뮬레이션 부담(GPU 없이 CPU 로 그림) | 시계 `/clock` 10Hz, 라이다는 CPU 광선(`ray`) | Harmonic 은 라이다(`gpu_lidar`) · 카메라를 그려서 만든다. 시계 · 바퀴 관절 상태가 물리 한 걸음(4ms)마다 나와 모든 노드가 초당 160번 넘게 깨어났다 → 시계는 `clock_relay.py` 가 50Hz 로, 관절 상태는 30Hz 로 줄이고, 카메라는 누가 영상을 받을 때만 5Hz(아니면 0.5Hz)로 그린다(`camera_gate.py`, 신호를 받을 때만 그리는 카메라). Nav2 서버 열네 개를 한 프로세스로 합치고(`use_composition`, 따로 돌 때 가만히 있어도 합쳐 2코어 남짓), 물리 한 걸음을 8ms 로 늘렸다. 시뮬레이션 속도(실제 시간 대비) 0.65 → 0.95(주행 중 0.94, 관제 카메라를 볼 때 0.8 안팎). 실제 로봇과는 관계없다 |
+| 시뮬레이션 부담(GPU 없이 CPU 로 그림) | 시계 `/clock` 10Hz, 라이다는 CPU 광선(`ray`) | Harmonic 은 라이다(`gpu_lidar`) · 카메라를 그려서 만든다. 시계 · 바퀴 관절 상태가 물리 한 걸음(4ms)마다 나와 모든 노드가 초당 160번 넘게 깨어났다 → 시계는 `clock_relay.py` 가 50Hz 로, 관절 상태는 30Hz 로 줄이고, 카메라는 누가 영상을 받을 때만 5Hz(아니면 0.5Hz)로 그린다(`camera_gate.py`, 신호를 받을 때만 그리는 카메라). Nav2 서버 열네 개를 한 프로세스로 합치고(`use_composition`, 따로 돌 때 가만히 있어도 합쳐 2코어 남짓), 물리 한 걸음을 8ms 로 늘렸다. 전환 당시 시뮬레이션 속도(실제 시간 대비) 0.65 → 0.95(주행 중 0.94, 관제 카메라를 볼 때 0.8 안팎). 실제 로봇과는 관계없다 |
 | 터틀봇 실기 | — | 라즈베리파이 Ubuntu 24.04 + Jazzy 로 이미 세팅(카메라 `camera_ros`) |
 | 젯봇 | 기반 작업의 결과물(4.0) | Jetson Nano 는 기본 OS 가 오래되어 도커로 같은 판을 올린다. 기반 작업 쪽에서 확인 |
 

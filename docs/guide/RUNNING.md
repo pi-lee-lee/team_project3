@@ -89,7 +89,7 @@ scripts/                   E2E 시험
 | P2 비상구 앞 | C2 복도 끝 | C1 → 꺾임 → 좁은 C2 (또는 생산동 동쪽 문으로 C2 중간 진입) |
 | P3 분전반 앞 | 전기실 서쪽 벽(압력계 사진 판) | 사무실 북쪽 문(폭 1.0m) |
 
-예전에는 소화기 지점이 두 곳(P1 소화기 있음 · P2 받침만 있는 비교용)이었으나 P1 하나로 합치고 번호를 당겼다(옛 P3 비상구 → P2, 옛 P4 분전반 → P3, DB 마이그레이션 V11. 옛 P2 는 `OLD-P2` 로 이름을 바꿔 꺼 두었다).
+예전에는 소화기 지점이 두 곳(P1 소화기 있음 · P2 받침만 있는 비교용)이었으나 P1 하나로 합치고 번호를 당겼다(옛 P3 비상구 → P2, 옛 P4 분전반 → P3, DB 마이그레이션 V12. 옛 P2 는 `OLD-P2` 로 이름을 바꿔 꺼 두었다).
 시뮬레이션의 P1 소화기 사진은 **무작위**다: 로봇이 P1 로 갈 때마다 sim 의 `sim_control.py` 가 '있음'(70%) · '없음'(30%) 가운데 하나로 바꾼다. 그래서 순찰할 때마다 정상 · 경고가 섞여 나온다. `target.sh extinguisher restore|remove|reset` 으로 정해 두면 무작위가 꺼지고, `target.sh extinguisher random` 으로 다시 켠다(시험 · 시연은 정해 두고 돌린 뒤 무작위로 되돌린다).
 
 실제 현장과 같은 순서로 지도를 만든다 (SLAM → 저장 → AMCL 위치 추정 + Nav2):
@@ -257,6 +257,10 @@ docker compose exec sim /sim/tools/obstacle.sh clear           # 모두 치우�
 
 ## 시뮬레이션 → 실제 로봇
 
+[Waffle Pi 실행 안내](WAFFLE_PI.md)에 따라 Pi에서 `old_map`을 띄운다. 웹 스택은 같은 Compose 명령으로 실행하고, 관제에서 실기 `waffle-pi` 또는 시뮬레이터 `tb3-sim`을 선택한다.
+
+다른 로봇을 직접 구성할 때는 다음 연결 방식을 사용한다.
+
 서버 코드는 바꾸지 않는다. 경계는 "목표 지점 단위"다: 서버는 `/inspection/goal` 로 목표를 보내고 `/inspection/goal_status` 로 결과를 받는다.
 
 1. 로봇(또는 Remote PC)에서 SLAM 으로 현장 지도를 만들고 Nav2 를 띄운 뒤, rosbridge(9090)·rosapi, web_video_server(8080), `ros/robot/src/nav2_goal_bridge.py`, `ros/robot/src/cmd_vel_watchdog.py` 를 실행한다. 팀 주행 코드를 쓰려면 같은 토픽 약속(`/inspection/goal`·`goal_status`·`bridge_status`)을 지키는 노드로 바꾼다.
@@ -264,9 +268,11 @@ docker compose exec sim /sim/tools/obstacle.sh clear           # 모두 치우�
    카메라 영상은 **압축 토픽**(`/camera/image_raw/compressed`, JPEG)으로 받는다. 로봇에 `ros-jazzy-compressed-image-transport`(실제 터틀봇은 Jazzy) 를 설치하면 카메라 노드가 압축 토픽을 함께 발행한다(`imageTransport: "raw"` 로 바꾸면 원본 토픽).
 3. 시뮬레이터 없이 실행: `docker compose up -d --scale sim=0`
 
-### 실제 터틀봇에서 주행 시험 (Raspberry Pi 4 · Ubuntu 24.04 · Jazzy)
+### 별도 Nav2 설정을 생성하는 팀원 시험 구성 (Raspberry Pi 4 · Ubuntu 24.04 · Jazzy)
 
-Nav2 설정은 시뮬레이션과 같은 파일 하나에서 만든다(튜닝값 · 행동 트리 · 충돌 감시가 같다). 실물에서 달라지는 것(실제 시간,
+이 절은 `site.yaml`과 별도 워치독을 사용한 구성을 설명한다. 이 프로젝트의 `old_map` 실기는 [Waffle Pi 실행 안내](WAFFLE_PI.md)의 launch와 `ros/robot/src/config/nav2_params.yaml`을 사용한다.
+
+아래 시험용 Nav2 설정은 시뮬레이션과 같은 파일 하나에서 만든다(튜닝값 · 행동 트리 · 충돌 감시가 같다). 실물에서 달라지는 것(실제 시간,
 AMCL 오도메트리 오차 계수, 지도 · 행동 트리 경로)만 `ros/robot/tools/make_real_params.py` 가 바꾼다.
 절차는 실물 단독 주행 시험(2026-11-24, nav2_test 자료)을 따랐다. 그 시험은 목표 브리지 없이 금지구역 · 가상 장애물 층을 끄고
 돌렸으므로, 여기서는 브리지까지 함께 띄운다.

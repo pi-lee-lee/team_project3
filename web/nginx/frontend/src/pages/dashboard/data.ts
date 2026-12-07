@@ -62,11 +62,14 @@ export function useDashData(): DashData {
   const [robotId, setRobotId] = useState<number | null>(null);
   useEffect(() => {
     if (robotId === null && robots.data?.length) {
+      // 처음 띄우는 로봇은 예전처럼 "연결된 첫 로봇". 지점 · 사건은 아래에서 그 로봇의 지도로 거른다
       setRobotId((robots.data.find((r) => r.enabled && r.connected) ?? robots.data[0]).robotId);
     }
   }, [robots.data, robotId]);
-  const map = usePoll<MapInfo | null>(() => (robotId ? api.mapInfo(robotId).catch(() => null) : Promise.resolve(null)), 10000, [robotId]);
-  const view = usePoll<MapView | null>(() => (robotId ? api.mapView(robotId).catch(() => null) : Promise.resolve(null)), POSE, [robotId]);
+  const selectedMap = robots.data?.find(r => r.robotId === robotId)?.map;
+  const source = JSON.stringify([robotId, selectedMap]);
+  const map = usePoll(async () => ({ source, value: robotId && selectedMap ? await api.mapInfo(robotId).catch(() => null) : null }), 10000, [source]);
+  const view = usePoll(async () => ({ source, value: robotId && selectedMap ? await api.mapView(robotId).catch(() => null) : null }), POSE, [source]);
 
   const [clock, setClock] = useState<DashData['clock']>(null);
   useEffect(() => {
@@ -92,7 +95,7 @@ export function useDashData(): DashData {
     overview: overview.data, robots: robots.data ?? [], activeTasks: activeTasks.data ?? [], backlog: backlog.data,
     schedules: schedules.data?.schedules ?? [], system: system.data, alerts,
     incidents: overview.data?.incidents ?? [], launchMode: overview.data?.launchMode ?? null,
-    robotId, setRobotId, map: map.data, view: view.data, clock,
+    robotId, setRobotId, map: map.data?.source === source ? map.data.value : null, view: view.data?.source === source ? view.data.value : null, clock,
     error: overview.error ?? robots.error,
   };
 }
@@ -110,6 +113,7 @@ const ALERT_TEXT: Record<string, [string, string]> = {
   EXIT_BLOCKED: ['door.left.hand.open', '비상구 앞 통로 막힘'],
   FIRE_DETECTED: ['flame.fill', '화재 감지'],
   HEAT_WARNING: ['flame.fill', '열원 감지'],
+  DETECTION_NO_MAP: ['flame.fill', '지도 없는 로봇의 감지'],
 };
 
 function fromServer(a: DashAlert): Alert {

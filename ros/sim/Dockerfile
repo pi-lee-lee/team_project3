@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV TURTLEBOT3_MODEL=waffle_pi \
     LIBGL_ALWAYS_SOFTWARE=1 \
     ROS_DOMAIN_ID=30 \
+    ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
     SIM_MODE=nav
 
 WORKDIR /sim

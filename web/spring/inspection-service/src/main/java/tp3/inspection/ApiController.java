@@ -59,6 +59,13 @@ public class ApiController {
         return store.points(true);
     }
 
+    private static String pointMap(JsonNode b) {
+        String map = b.path("map").textValue();
+        if (map == null || map.isBlank() || map.trim().length() > 64)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지도 이름은 1~64자로 입력하세요");
+        return map.trim();
+    }
+
     @PostMapping("/api/admin/points")
     public Map<String, Object> createPoint(@RequestBody JsonNode b) {
         String code = b.path("code").asText().trim();
@@ -67,7 +74,7 @@ public class ApiController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "코드와 이름이 필요합니다");
         }
         try {
-            long id = store.insertPoint(code, name, b.path("description").asText(null), b.path("x").asDouble(),
+            long id = store.insertPoint(pointMap(b), code, name, b.path("description").asText(null), b.path("x").asDouble(),
                     b.path("y").asDouble(), b.path("yawDeg").asDouble());
             if (b.has("exitZone")) {
                 store.updateExitZone(id, exitZone(b.path("exitZone")));
@@ -81,7 +88,7 @@ public class ApiController {
     @PutMapping("/api/admin/points/{id}")
     public Map<String, Object> updatePoint(@PathVariable long id, @RequestBody JsonNode b) {
         var cur = store.point(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        store.updatePoint(id, b.path("name").asText((String) cur.get("name")),
+        store.updatePoint(id, b.has("map") ? pointMap(b) : (String) cur.get("map"), b.path("name").asText((String) cur.get("name")),
                 b.has("description") ? b.path("description").asText(null) : (String) cur.get("description"),
                 b.path("x").asDouble(((Number) cur.get("x")).doubleValue()),
                 b.path("y").asDouble(((Number) cur.get("y")).doubleValue()),

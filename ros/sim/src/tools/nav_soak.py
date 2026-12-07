@@ -31,7 +31,7 @@ import world_spec as W  # noqa: E402
 sys.path.insert(0, '/sim/tools')
 from obstacle import sdf  # noqa: E402
 
-P1, P2, P3 = (3.95, 3.9, math.pi), (7.65, 6.1, math.pi / 2), (0.3, 4.6, math.pi)
+P1, P2, P3 = ((x, y, math.radians(yaw)) for x, y, yaw in (W.POINTS[p] for p in ('P1', 'P2', 'P3')))
 # 묶음: 이름 → (구간들, {장애물: (맞는 경로 이름, 주행 거리 범위 m)}).  '막힘' 은 길이 없어 BLOCKED_NO_PATH 로 끝나야 맞다.
 SETS = {
     # 전기실 문 바로 아래 골목: 직행 5.1~5.5m, 랙 1 위로 우회 8.2~10.6m

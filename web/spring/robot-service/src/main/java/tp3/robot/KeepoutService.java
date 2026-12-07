@@ -44,11 +44,19 @@ public class KeepoutService {
     }
 
     public List<Map<String, Object>> list(long robotId) {
+        return zonesOnMap(robotId, repo.robot(robotId).map(r -> {
+            try { return om.readTree(r.config()).path("map").textValue(); }
+            catch (java.io.IOException e) { throw new IllegalStateException(e); }
+        }).orElse(null));
+    }
+
+    private List<Map<String, Object>> zonesOnMap(long robotId, String map) {
+        if (map == null || map.isBlank()) return List.of();
         return jdbc.sql("""
                         SELECT zone_id AS "zoneId", name, x_min AS "xMin", y_min AS "yMin", x_max AS "xMax", y_max AS "yMax",
                                created_by AS "createdBy", created_at AS "createdAt"
-                        FROM keepout_zone WHERE robot_id = ? ORDER BY zone_id""")
-                .param(robotId).query().listOfRows();
+                        FROM keepout_zone z WHERE robot_id = ? AND map = ? ORDER BY zone_id""")
+                .params(robotId, map).query().listOfRows();
     }
 
     public List<Map<String, Object>> create(long robotId, String name, double x1, double y1, double x2, double y2, String by) {
@@ -57,15 +65,18 @@ public class KeepoutService {
         if (!(xMax - xMin >= MIN_SIDE && yMax - yMin >= MIN_SIDE)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "구역이 너무 작습니다. 한 변이 " + MIN_SIDE + "m 이상이 되게 끌어 주세요");
         }
-        RobotAdapter a = registry.adapterOrNull(robotId);
+        var bound = registry.mappedAdapter(robotId);
+        if (bound.map() == null || bound.map().isBlank())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 지도가 지정되지 않았습니다");
+        RobotAdapter a = bound.adapter();
         RobotAdapter.Pose p = a == null ? null : a.mapView().pose();
         if (p != null && p.x() > xMin - ROBOT_CLEAR && p.x() < xMax + ROBOT_CLEAR
                 && p.y() > yMin - ROBOT_CLEAR && p.y() < yMax + ROBOT_CLEAR) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇이 그 구역 안(또는 바로 옆)에 있습니다. 로봇이 나간 뒤에 설정하세요");
         }
         String n = name == null ? "" : name.strip();
-        jdbc.sql("INSERT INTO keepout_zone (robot_id, name, x_min, y_min, x_max, y_max, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                .params(robotId, n.length() > 60 ? n.substring(0, 60) : n, xMin, yMin, xMax, yMax, by).update();
+        jdbc.sql("INSERT INTO keepout_zone (robot_id, map, name, x_min, y_min, x_max, y_max, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+                .params(robotId, bound.map(), n.length() > 60 ? n.substring(0, 60) : n, xMin, yMin, xMax, yMax, by).update();
         push(robotId);
         return list(robotId);
     }
@@ -81,13 +92,14 @@ public class KeepoutService {
 
     /** 구역 목록을 로봇에 보낸다. 연결되지 않은 로봇은 건너뛴다(다음 주기에 다시 보낸다). */
     private void push(long robotId) {
-        RobotAdapter a = registry.adapterOrNull(robotId);
-        if (a == null) {
+        var bound = registry.mappedAdapterOrNull(robotId);
+        RobotAdapter a = bound.adapter();
+        if (a == null || bound.map() == null || bound.map().isBlank()) {
             return;
         }
         ObjectNode msg = om.createObjectNode();
         ArrayNode zones = msg.putArray("zones");
-        for (Map<String, Object> z : list(robotId)) {
+        for (Map<String, Object> z : zonesOnMap(robotId, bound.map())) {
             ObjectNode o = zones.addObject();
             o.put("id", ((Number) z.get("zoneId")).longValue());
             o.put("x1", ((Number) z.get("xMin")).doubleValue());

@@ -34,7 +34,7 @@ export default function Points() {
             <Row key={p.point_id} to={`/admin/points/${p.point_id}/edit`} rich className={p.active ? '' : 'dim'}
               icon="mappin.and.ellipse" iconColor={p.active ? 'var(--teal)' : '#8e8e93'}
               title={<>
-                <PointBadge code={p.code} />{p.name}
+                <PointBadge code={p.code} />{p.name} · {p.map}
                 {!p.active && <Tag tone="gray">비활성</Tag>}
               </>}
               subtitle={<>

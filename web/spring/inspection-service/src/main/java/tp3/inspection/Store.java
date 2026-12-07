@@ -24,7 +24,7 @@ public class Store {
     }
 
     // ------------------------------------------------------------- 지점
-    private static final String POINT = "SELECT point_id, code, name, description, x, y, yaw_deg, active,"
+    private static final String POINT = "SELECT point_id, map, code, name, description, x, y, yaw_deg, active,"
             + " exit_zone::text AS exit_zone FROM inspection_point";   // exit_zone: 비상구 앞 구역 "[x1, y1, x2, y2]" 또는 null
 
     public List<Map<String, Object>> points(boolean includeInactive) {
@@ -35,18 +35,18 @@ public class Store {
         return jdbc.sql(POINT + " WHERE point_id = ?").param(id).query().listOfRows().stream().findFirst();
     }
 
-    public long insertPoint(String code, String name, String desc, double x, double y, double yaw) {
+    public long insertPoint(String map, String code, String name, String desc, double x, double y, double yaw) {
         return jdbc.sql("""
-                        INSERT INTO inspection_point (code, name, description, x, y, yaw_deg)
-                        VALUES (?, ?, ?, ?, ?, ?) RETURNING point_id""")
-                .params(code, name, desc, x, y, yaw).query(Long.class).single();
+                        INSERT INTO inspection_point (map, code, name, description, x, y, yaw_deg)
+                        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING point_id""")
+                .params(map, code, name, desc, x, y, yaw).query(Long.class).single();
     }
 
-    public void updatePoint(long id, String name, String desc, double x, double y, double yaw, boolean active) {
+    public void updatePoint(long id, String map, String name, String desc, double x, double y, double yaw, boolean active) {
         jdbc.sql("""
-                        UPDATE inspection_point SET name = ?, description = ?, x = ?, y = ?, yaw_deg = ?, active = ?,
+                        UPDATE inspection_point SET map = ?, name = ?, description = ?, x = ?, y = ?, yaw_deg = ?, active = ?,
                                updated_at = now() WHERE point_id = ?""")
-                .params(name, desc, x, y, yaw, active, id).update();
+                .params(map, name, desc, x, y, yaw, active, id).update();
     }
 
     /** 비상구 앞 구역 [x1, y1, x2, y2](지도 좌표, m). null 이면 지운다(일반 지점). */

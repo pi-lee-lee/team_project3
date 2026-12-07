@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-화재 점검 로봇 서비스: 웹(React) + Spring MSA 백엔드 + Python 분석 워커 + ROS 2 Humble TurtleBot3(Waffle Pi) 시뮬레이션을 Docker Compose 로 한 번에 띄운다. 상세 안내는 `docs/guide/RUNNING.md`, 단계별 구동은 `docs/guide/DOCKER_GUIDE.md`, 최소 명령은 `도커_실행.md`.
+화재 점검 로봇 서비스: 웹(React) + Spring MSA 백엔드 + Python 분석 워커 + ROS 2 Jazzy · Gazebo Harmonic TurtleBot3(Waffle Pi) 시뮬레이션을 Docker Compose 로 한 번에 띄운다. 상세 안내는 `docs/guide/RUNNING.md`, 단계별 구동은 `docs/guide/DOCKER_GUIDE.md`, 최소 명령은 `도커_실행.md`.
 
 ## 명령 (모두 저장소 루트에서)
 
@@ -42,10 +42,10 @@ docker compose exec sim /sim/tools/save_map.sh            # ros/maps/site.* 저�
 docker compose up -d --force-recreate sim                 # nav 모드(저장 지도 + AMCL)로 복귀
 python3 ros/sim/src/tools/explore.py --check              # 순회 계획 여유 거리 검사(호스트에서, ROS 불필요)
 docker compose exec sim /sim/tools/obstacle.sh place pallet|door|aisle|aisle60|block|detour|reroute   # 시험용 장애물, clear 로 치움
-docker compose exec sim bash -c 'source /opt/ros/humble/setup.bash; python3 /sim/tools/drive_probe.py X Y 각도'  # 주행 품질 측정(최대속도 유지율 등. --gap 폭, --drop 이름 거리)
+docker compose exec sim bash -c 'source "/opt/ros/$ROS_DISTRO/setup.bash"; python3 /sim/tools/drive_probe.py X Y 각도'  # 주행 품질 측정(최대속도 유지율 등. --gap 폭, --drop 이름 거리)
 docker compose exec sim /sim/tools/obstacle.sh place gap 0.6                # 좁은 통로 시험: C1 복도에 폭 0.6m 틈만 남김(reroute 와 함께)
-docker compose exec sim bash -c 'source /opt/ros/humble/setup.bash; python3 /sim/tools/plan_probe.py'   # 계획 경로 품질 측정(로봇을 움직이지 않고 길이·꺾임·벽 여유)
-docker compose exec sim bash -c 'source /opt/ros/humble/setup.bash; python3 /sim/tools/nav_soak.py --rounds 3'   # 반복 시험(장애물 종류 × 놓는 시점별로 맞는 경로 · 정지 시간. 한 회 한 시간 남짓, --sets · --only)
+docker compose exec sim bash -c 'source "/opt/ros/$ROS_DISTRO/setup.bash"; python3 /sim/tools/plan_probe.py'   # 계획 경로 품질 측정(로봇을 움직이지 않고 길이·꺾임·벽 여유)
+docker compose exec sim bash -c 'source "/opt/ros/$ROS_DISTRO/setup.bash"; python3 /sim/tools/nav_soak.py --rounds 3'   # 반복 시험(장애물 종류 × 놓는 시점별로 맞는 경로 · 정지 시간. 한 회 한 시간 남짓, --sets · --only)
 python3 ros/sim/src/worlds/world_spec.py                  # 월드·설계도 지도 재생성(inspection.world 는 직접 고치지 않는다)
 docker compose exec sim /sim/tools/target.sh gauge 0.6|lamp red|extinguisher remove|reset|status   # 점검 대상(계기판·표시등·소화기) 바꾸기
 docker compose exec sim /sim/tools/fire.sh place <자리> [normal|warning|emergency] [--detect]       # 열화상 인쇄물 세우기(+젯봇 대신 감지 보고), list·detect·clear
@@ -63,7 +63,7 @@ docker compose exec sim /sim/tools/fire.sh place <자리> [normal|warning|emerge
   - **소화액 투척**: `IncidentService` 가 2초마다 열린 사건을 상태대로 끌고 간다(DETECTED→DISPATCHED→ARRIVED→재판독→AWAITING_APPROVAL→LAUNCHING→LAUNCHED→RESOLVED/DISMISSED/FAILED). 판단은 서버가 한다. robot-service 는 출동 미션(`RESPONSE`: 투척 위치 후보를 차례로 시도해 도착하면 HOLDING), 투척 명령(`ActuatorService`, commandId 로 한 번만), 투척 위치 후보(`Standoff`: 점유 격자에서 사거리·시야 확인), 감지 전달(`DetectionForwarder`)을 맡는다. 투척 모드(`launch.mode`: APPROVAL/AUTO)와 사거리 등 미정 값은 설정(`SettingsService`, `/api/settings`)이다.
 - **신뢰성**: 미션은 멱등, 결과는 outbox 에 보관 후 재전송, 조종은 제어권 임대 + `cmd_vel_watchdog.py`(0.5초 무명령 시 정지) + 비상 정지.
 - **금지구역**: ADMIN · 1 관리자가 관제 지도에서 끌어 그리는 직사각형(공사 중인 구역 등). robot-service `KeepoutService`(`/api/robots/{id}/zones`, 표 `keepout_zone`)가 목록 전체를 `/inspection/keepout` 으로 보내고(바뀔 때 + 5초마다), 목표 브리지가 계획 맵(`virtual_map` 에 합침)과 제어 맵(`/inspection/keepout_map` → 지역 비용 지도 `keepout_layer`)에 막힌 칸으로 넣는다. `keepout_layer` 는 반드시 라이다 층보다 앞에 둔다(뒤에 두면 빈 칸이 라이다 표시를 지운다). 화면 그리기는 `mapGeo.ts` 의 `drawZone`.
-- **시뮬레이션**(`ros/sim`): Apple Silicon 에서 amd64 에뮬레이션으로 Gazebo Classic 헤드리스(Xvfb) 실행 → 실제보다 느리다. `sim.launch.py` 가 Gazebo·Nav2 bringup(nav: AMCL, slam: slam_toolbox)·rosbridge·web_video_server·브리지를 띄우고, 로봇 모델은 패키지 SDF 에서 라이다 거리만 `LIDAR_MAX_RANGE`(기본 8m) 로 바꾼 사본을 스폰한다.
+- **시뮬레이션**(`ros/sim`): Gazebo Harmonic을 헤드리스로 실행하고, 카메라와 라이다는 Xvfb에서 소프트웨어로 렌더링한다. Apple Silicon 에서는 이 프로젝트의 amd64 시뮬레이션 이미지를 에뮬레이션으로 실행한다. `sim.launch.py` 가 Gazebo·Nav2 bringup(nav: AMCL, slam: slam_toolbox)·rosbridge·web_video_server·브리지를 띄운다. 로봇 모델은 패키지 SDF 사본을 사용하며, 라이다 최대 거리는 `LIDAR_MAX_RANGE`(기본 8m) 로 조정한다.
 - **Nav2 설정**: `ros/sim/src/config/nav2_params.yaml`. 기본값에서 바꾼 점과 이유가 파일 머리에 번호로 적혀 있다(Theta* 직선 경로 + 처음 계획을 유지하는 행동 트리 `navigate_fixed_plan.xml`, MPPI 제어기, 팽창 지역 0.6·전역 0.45, 지역 비용 지도 0.025m, 가상 장애물 층 `virtual_layer`, voxel 층 제거, AMCL 조정 등). 설정을 바꿀 때 그 목록도 함께 고친다. slam_toolbox 는 기본값 유지(조정했을 때 지도가 깨졌다).
 - **월드·지도**: `ros/sim/src/worlds/world_spec.py` 하나가 월드(SDF), 설계도 지도(`ros/maps/reference.*`), 점검 지점 P1~P3, 장애물 정의의 원본이다. 운영 지도는 SLAM 으로 만든 `ros/maps/site.*`(없으면 reference). 월드를 바꾸면 SLAM 재스캔이 필요하다. 순회 계획(`explore.py`)은 직선 구간마다 로봇 중심이 벽·설비에서 0.27m 이상 떨어져야 출발한다.
 - **웹 지도는 실제 지도와 별개**: `MapRenderer`(robot-service)가 `/inspection/map` 을 받아 표시용 PNG 를 새로 그린다(잡음 제거, 로봇이 못 지나는 틈 닫기, 섬은 직사각형, 직선 벽). 주행에 쓰는 지도에는 영향이 없다.
