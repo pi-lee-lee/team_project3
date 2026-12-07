@@ -45,6 +45,7 @@ def generate_launch_description():
                               'slam': 'False', 'autostart': 'true'}.items()),
         ExecuteProcess(cmd=[sys.executable, str(src / 'nav2_goal_bridge.py')],
                        additional_env={'ROBOT_PLATFORM': 'waffle_pi_jazzy'}, output='screen'),
+        ExecuteProcess(cmd=[sys.executable, str(src / 'cmd_vel_watchdog.py')], output='screen'),
         Node(package='rosbridge_server', executable='rosbridge_websocket', output='screen',
              parameters=[{'port': 9090}]),
         Node(package='rosapi', executable='rosapi_node', output='screen'),

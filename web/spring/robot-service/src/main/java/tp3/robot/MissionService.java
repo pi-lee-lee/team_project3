@@ -227,11 +227,15 @@ public class MissionService {
                             Map.of("pointId", wp.pointId(), "code", wp.code(), "reasonCode", code, "reason", why,
                                     "recoveries", result.recoveries()));
                     // 진입 불가(통로 막힘)는 로봇이 막힌 곳 가까이 가서 알게 되므로 그 자리 사진을 근거로 함께 올린다.
-                    // 복구 동작(후진 · 회전) 뒤라 로봇이 아무 쪽이나 보고 멈춰 있으므로, 제자리에서 목적지 쪽으로만 돌린 뒤 찍는다
-                    // (막은 물건은 로봇과 목적지 사이에 있다). 관제가 사진을 보고 판단한다.
+                    // 자동 회전이 허용된 로봇은 목적지 쪽으로 돌고, 그 외에는 멈춘 방향 그대로 찍는다.
                     byte[] evidence = null;
                     if (blocked) {
-                        faceToward(a, wp.x(), wp.y());
+                        if (registry.autoTurnAllowed(run.robotId)) {
+                            faceToward(a, wp.x(), wp.y());
+                        } else {
+                            log.info("미션 {} 로봇 {}: physical이 false로 명시되지 않아 진입 불가 사진을 현재 방향에서 촬영합니다",
+                                    id, run.robotId);
+                        }
                         Thread.sleep(1500);   // 정지 후 영상 안정화
                         evidence = snapshotOrNull(a);
                     }
@@ -403,6 +407,9 @@ public class MissionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "투척 위치에서 대기 중인 미션이 아닙니다");
         }
         RobotAdapter a = registry.adapter(run.robotId);
+        if (!registry.autoTurnAllowed(run.robotId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "실물 로봇은 조준 회전을 하지 않습니다");
+        }
         var start = a.state().pose();
         if (start == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 방향(odom)을 알 수 없습니다");

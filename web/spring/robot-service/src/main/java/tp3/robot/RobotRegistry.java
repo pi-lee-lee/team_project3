@@ -29,6 +29,12 @@ public class RobotRegistry {
     private final ObjectMapper om = new ObjectMapper();
     private final Map<Long, RobotAdapter> adapters = new ConcurrentHashMap<>();
     private final Map<Long, String> maps = new ConcurrentHashMap<>();
+    private final Map<Long, Boolean> physicalByRobot = new ConcurrentHashMap<>();
+
+    /** 실물 여부를 확인할 수 없으면 서버 자동 회전을 허용하지 않는다. */
+    public boolean autoTurnAllowed(long robotId) {
+        return Boolean.FALSE.equals(physicalByRobot.get(robotId));
+    }
 
     record MappedAdapter(RobotAdapter adapter, String map) {}
 
@@ -106,6 +112,7 @@ public class RobotRegistry {
     }
 
     public synchronized void load(RobotRepository.Robot r) {
+        physicalByRobot.remove(r.robotId());
         maps.remove(r.robotId());
         RobotAdapter old = adapters.remove(r.robotId());
         if (old != null) {
@@ -115,19 +122,22 @@ public class RobotRegistry {
             return;
         }
         try {
+            var config = om.readTree(r.config());
             RobotAdapter a = switch (r.adapterType()) {
-                case "ROSBRIDGE" -> new RosbridgeRobotAdapter(r.code(), om.readTree(r.config()));
+                case "ROSBRIDGE" -> new RosbridgeRobotAdapter(r.code(), config);
                 case "MOCK" -> new MockRobotAdapter(r.code());
                 default -> throw new IllegalArgumentException("unknown adapter " + r.adapterType());
             };
             a.onGoalStatus(s -> goalListener.accept(r.robotId(), s));
             a.onActuatorStatus(s -> actuatorListener.accept(r.robotId(), s));
-            String map = om.readTree(r.config()).path("map").textValue();
+            String map = config.path("map").textValue();
+            var physical = config.path("physical");
             a.onDetection(s -> detectionListener.accept(r.robotId(), map, s));
             a.onSimStatus(s -> simListener.accept(r.robotId(), s));
             a.start();
             if (map != null) maps.put(r.robotId(), map);
             adapters.put(r.robotId(), a);
+            if (physical.isBoolean()) physicalByRobot.put(r.robotId(), physical.booleanValue());
         } catch (Exception e) {
             log.warn("로봇 {} 어댑터 생성 실패: {}", r.code(), e.toString());
         }
