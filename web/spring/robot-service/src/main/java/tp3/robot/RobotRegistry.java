@@ -28,6 +28,25 @@ public class RobotRegistry {
     private final RobotRepository repo;
     private final ObjectMapper om = new ObjectMapper();
     private final Map<Long, RobotAdapter> adapters = new ConcurrentHashMap<>();
+    private final Map<Long, String> maps = new ConcurrentHashMap<>();
+
+    record MappedAdapter(RobotAdapter adapter, String map) {}
+
+    synchronized MappedAdapter mappedAdapter(long id) {
+        return new MappedAdapter(adapter(id), maps.get(id));
+    }
+
+    synchronized MappedAdapter mappedAdapterOrNull(long id) {
+        return new MappedAdapter(adapterOrNull(id), maps.get(id));
+    }
+
+    RobotAdapter adapterOnMap(long id, String expected) {
+        MappedAdapter bound = mappedAdapter(id);
+        if (expected == null || expected.isBlank() || !expected.equals(bound.map()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "요청 지도와 로봇 지도가 일치하지 않습니다");
+        return bound.adapter();
+    }
+
     private final String wafflePiHost;
     private final String simRosbridge;
     private final String simVideo;
@@ -35,7 +54,11 @@ public class RobotRegistry {
     };
     private BiConsumer<Long, RobotAdapter.ActuatorStatus> actuatorListener = (id, s) -> {
     };
-    private BiConsumer<Long, String> detectionListener = (id, s) -> {
+    interface DetectionListener {
+        void accept(long id, String map, String data);
+    }
+
+    private DetectionListener detectionListener = (id, map, s) -> {
     };
     private BiConsumer<Long, String> simListener = (id, s) -> {
     };
@@ -61,7 +84,7 @@ public class RobotRegistry {
         this.simListener = l;
     }
 
-    public void setDetectionListener(BiConsumer<Long, String> l) {
+    public void setDetectionListener(DetectionListener l) {
         this.detectionListener = l;
     }
 
@@ -69,11 +92,11 @@ public class RobotRegistry {
     @Order(1)
     public void init() {
         boolean firstStart = repo.robots().isEmpty();
-        String physical = om.createObjectNode().put("rosbridgeUrl", "ws://" + wafflePiHost + ":9090")
+        String physical = om.createObjectNode().put("map", "old_map").put("physical", true).put("rosbridgeUrl", "ws://" + wafflePiHost + ":9090")
                 .put("videoUrl", "http://" + wafflePiHost + ":8080").put("imageTransport", "compressed")
                 .put("mapRendering", "occupancy").toString();
         repo.insertRobotIfMissing("waffle-pi", "Waffle Pi · 실기", "ROSBRIDGE", physical, true);
-        String simulation = om.createObjectNode().put("rosbridgeUrl", simRosbridge).put("videoUrl", simVideo)
+        String simulation = om.createObjectNode().put("map", "sim").put("physical", false).put("rosbridgeUrl", simRosbridge).put("videoUrl", simVideo)
                 .put("imageTransport", "compressed").toString();
         repo.insertRobotIfMissing("tb3-sim", "TurtleBot3 (시뮬레이션)", "ROSBRIDGE", simulation, true);
         if (firstStart) {
@@ -83,6 +106,7 @@ public class RobotRegistry {
     }
 
     public synchronized void load(RobotRepository.Robot r) {
+        maps.remove(r.robotId());
         RobotAdapter old = adapters.remove(r.robotId());
         if (old != null) {
             old.close();
@@ -98,9 +122,11 @@ public class RobotRegistry {
             };
             a.onGoalStatus(s -> goalListener.accept(r.robotId(), s));
             a.onActuatorStatus(s -> actuatorListener.accept(r.robotId(), s));
-            a.onDetection(s -> detectionListener.accept(r.robotId(), s));
+            String map = om.readTree(r.config()).path("map").textValue();
+            a.onDetection(s -> detectionListener.accept(r.robotId(), map, s));
             a.onSimStatus(s -> simListener.accept(r.robotId(), s));
             a.start();
+            if (map != null) maps.put(r.robotId(), map);
             adapters.put(r.robotId(), a);
         } catch (Exception e) {
             log.warn("로봇 {} 어댑터 생성 실패: {}", r.code(), e.toString());

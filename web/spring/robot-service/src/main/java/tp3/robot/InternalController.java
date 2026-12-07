@@ -38,7 +38,7 @@ public class InternalController {
     @PostMapping("/missions")
     public Map<String, Object> submit(@RequestBody JsonNode body) {
         return missions.submit(body.path("missionId").asLong(), body.path("robotId").asLong(),
-                body.path("kind").asText("INSPECTION"), MissionService.parseWaypoints(body.path("waypoints")));
+                body.path("map").textValue(), body.path("kind").asText("INSPECTION"), MissionService.parseWaypoints(body.path("waypoints")));
     }
 
     @PostMapping("/missions/{id}/cancel")
@@ -79,10 +79,13 @@ public class InternalController {
     /** 지금 사진 + 그 순간의 지도 위 위치(헤더 X-Pose: "x,y,yaw"). 위치를 모르면 헤더가 없다. */
     @GetMapping("/robots/{id}/snapshot")
     public org.springframework.http.ResponseEntity<byte[]> snapshot(@PathVariable long id) throws Exception {
-        var a = registry.adapter(id);
+        var bound = registry.mappedAdapter(id);
+        var a = bound.adapter();
         var pose = a.mapView().pose();
         byte[] img = a.snapshot();
         var b = org.springframework.http.ResponseEntity.ok().contentType(org.springframework.http.MediaType.IMAGE_JPEG);
+        if (bound.map() != null)
+            b.header("X-Map", java.net.URLEncoder.encode(bound.map(), java.nio.charset.StandardCharsets.UTF_8));
         if (pose != null) {
             b.header("X-Pose", pose.x() + "," + pose.y() + "," + pose.yaw());
         }
@@ -92,7 +95,7 @@ public class InternalController {
     /** 투척 위치 후보. body: {"targetX", "targetY", "rangeM", "toleranceM", "max"} */
     @PostMapping("/robots/{id}/standoff")
     public Map<String, Object> standoff(@PathVariable long id, @RequestBody JsonNode b) {
-        var a = registry.adapter(id);
+        var a = registry.adapterOnMap(id, b.path("map").textValue());
         var grid = a.grid();
         if (grid == null) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
@@ -109,7 +112,7 @@ public class InternalController {
      */
     @PostMapping("/robots/{id}/raycast")
     public Map<String, Object> raycast(@PathVariable long id, @RequestBody JsonNode b) {
-        var grid = registry.adapter(id).grid();
+        var grid = registry.adapterOnMap(id, b.path("map").textValue()).grid();
         if (grid == null) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
                     "지도를 아직 받지 못했습니다");

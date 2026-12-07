@@ -41,6 +41,7 @@ public class PatrolWatchService {
 
     /** 로봇별 최근 판독: 같은 등급이 이어진 사진들의 열원 자리, 이번 연속에서 이미 넣었는지, 직전 방향 */
     private static final class Track {
+        String map;
         String grade;
         final List<double[]> hits = new java.util.ArrayList<>();
         boolean fired;
@@ -85,6 +86,12 @@ public class PatrolWatchService {
 
     private void watch(long robotId, long taskId) {
         ResponseEntity<byte[]> snap = robot.get().uri("/internal/robots/{id}/snapshot", robotId).retrieve().toEntity(byte[].class);
+        String encoded = snap.getHeaders().getFirst("X-Map");
+        String map = encoded == null ? "" : java.net.URLDecoder.decode(encoded, java.nio.charset.StandardCharsets.UTF_8);
+        if (map.isBlank()) {
+            tracks.remove(robotId);
+            return;
+        }
         byte[] img = snap.getBody();
         String pose = snap.getHeaders().getFirst("X-Pose");
         if (img == null || img.length == 0 || pose == null) {
@@ -96,6 +103,11 @@ public class PatrolWatchService {
         double ryaw = Double.parseDouble(p[2]);
 
         Track tr = tracks.computeIfAbsent(robotId, k -> new Track());
+        if (!map.equals(tr.map)) {
+            tr = new Track();
+            tr.map = map;
+            tracks.put(robotId, tr);
+        }
         boolean turning = tr.lastYaw != null
                 && Math.abs(Math.atan2(Math.sin(ryaw - tr.lastYaw), Math.cos(ryaw - tr.lastYaw))) > MAX_TURN_RAD;
         tr.lastYaw = ryaw;
@@ -128,7 +140,7 @@ public class PatrolWatchService {
         // 판의 방향 → 지도 위 벽 자리
         double bearing = Math.toRadians((0.5 - (x0 + x1) / 2) * settings.number("camera.hfov_deg"));   // 왼쪽이 +
         JsonNode hit = robot.post().uri("/internal/robots/{id}/raycast", robotId).contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("x", rx, "y", ry, "angleRad", ryaw + bearing, "maxM", 6.0)).retrieve().body(JsonNode.class);
+                .body(Map.of("map", map, "x", rx, "y", ry, "angleRad", ryaw + bearing, "maxM", 6.0)).retrieve().body(JsonNode.class);
         if (hit == null || !hit.path("hit").isObject()) {
             return;
         }
@@ -159,7 +171,7 @@ public class PatrolWatchService {
         double x = Math.round(mx * 100) / 100.0;
         double y = Math.round(my * 100) / 100.0;
         if ("NORMAL".equals(grade)) {
-            int k = incidents.resolveHeatNear(x, y, "순찰 감시: 다음 순찰에서 정상 확인 (작업 #" + taskId + ")");
+            int k = incidents.resolveHeatNear(map, x, y, "순찰 감시: 다음 순찰에서 정상 확인 (작업 #" + taskId + ")");
             if (k > 0) {
                 log.info("순찰 감시: ({}, {}) 정상 → 열원 경고 {}건 풂", x, y, k);
             }
@@ -167,7 +179,7 @@ public class PatrolWatchService {
         }
         Double value = res.path("value").isNumber() ? res.path("value").asDouble() : null;
         Double conf = res.path("confidence").isNumber() ? res.path("confidence").asDouble() : null;
-        var out = incidents.watchDetected(robotId, grade, x, y, value, conf, img);
+        var out = incidents.watchDetected(robotId, map, grade, x, y, value, conf, img);
         log.info("순찰 감시: 작업 #{} 에서 {} ({}, {}) → {}", taskId, grade, x, y, out);
     }
 }

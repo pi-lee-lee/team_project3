@@ -61,6 +61,17 @@ def check(cond, label, extra=''):
     print(f'  ✓ {label}')
 
 
+SIM_ROBOT_CODE = 'tb3-sim'
+
+
+def connected_sim_robot(client):
+    status, robots = client.get('/api/robots')
+    if status == 200:
+        return next((r for r in robots if r['code'] == SIM_ROBOT_CODE and r['enabled']
+                     and r['connected'] and r['adapterType'] == 'ROSBRIDGE'), None)
+    return None
+
+
 def wait(fn, timeout, label, every=2):
     end = time.time() + timeout
     while time.time() < end:
@@ -277,11 +288,7 @@ def main():
     check(user.post('/api/auth/login', {'loginId': login, 'password': 'e2e-password-1'})[0] == 200, f'{login} 로그인')
     check(user.get('/api/admin/users')[0] == 403, '사용자 역할로 관리자 API 거부(403)')
 
-    def robot():
-        s, rs = user.get('/api/robots')
-        r = next((x for x in rs if x['code'] == 'tb3-sim'), None) if s == 200 else None
-        return r if r and r['connected'] else None
-    r = wait(robot, 300, 'tb3-sim 연결')
+    r = wait(lambda: connected_sim_robot(user), 300, f'{SIM_ROBOT_CODE} 연결')
     rid = r['robotId']
     st = wait(lambda: (lambda s, d: d if d.get('capabilities', {}).get('odom') == 'VERIFIED'
                        and d.get('capabilities', {}).get('camera') == 'VERIFIED' else None)(*user.get(f'/api/robots/{rid}/status')),
@@ -291,18 +298,18 @@ def main():
     check(s == 200 and isinstance(img, bytes) and img[:2] == b'\xff\xd8', f'카메라 스냅샷 JPEG {len(img)} bytes')
     if '--only-zones' in sys.argv:
         s, pts = user.get('/api/points')
-        zone_scenarios(admin, user, rid, {p['code']: p['point_id'] for p in pts})
+        zone_scenarios(admin, user, rid, {p['code']: p['point_id'] for p in pts if p.get('map') == 'sim'})
         print(f'\n모두 통과: {passed}개 확인')
         return
     if '--only-obstacles' in sys.argv:
         s, pts = user.get('/api/points')
-        obstacle_scenarios(user, rid, {p['code']: p['point_id'] for p in pts})
+        obstacle_scenarios(user, rid, {p['code']: p['point_id'] for p in pts if p.get('map') == 'sim'})
         print(f'\n모두 통과: {passed}개 확인')
         return
 
     print('5. 점검 요청 → 이동·촬영 (U2·U4)')
     s, pts = user.get('/api/points')
-    by = {p['code']: p['point_id'] for p in pts}
+    by = {p['code']: p['point_id'] for p in pts if p.get('map') == 'sim'}
     s, t = user.post('/api/inspections', {'robotId': rid, 'pointIds': [by['P1'], by['P3']], 'note': 'e2e'})
     check(s == 201, f"작업 생성 #{t.get('task_id')}", str(t))
     tid = t['task_id']

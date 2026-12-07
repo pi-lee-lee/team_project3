@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
  */
 @Service
 public class DemoService {
+    private static final String SIM_ROBOT_CODE = "tb3-sim";
 
     private static final Logger log = LoggerFactory.getLogger(DemoService.class);
 
@@ -294,7 +295,7 @@ public class DemoService {
                 say(r, "step", "열화상 사진을 정상으로 되돌리고 다시 순찰(P3 → P4 로 그 앞을 지나간다)");
                 long again = inspect(r, robotId, u, "시연: 순찰(열원 정상 확인)", List.of("P3", "P4"));
                 waitTask(r, again, 900, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
-                long open = jdbc.sql("SELECT count(*) FROM alert WHERE type = 'HEAT_WARNING' AND state <> 'RESOLVED'").query(Long.class).single();
+                long open = jdbc.sql("SELECT count(*) FROM alert WHERE map = 'sim' AND type = 'HEAT_WARNING' AND state <> 'RESOLVED'").query(Long.class).single();
                 say(r, open == 0 ? "ok" : "warn", open == 0 ? "다음 순찰에서 정상으로 보여 열원 경고가 풀렸습니다" : "열원 경고가 아직 열려 있습니다(" + open + "건)");
             }
             case "rules-abnormal" -> {
@@ -306,7 +307,7 @@ public class DemoService {
                 long task = inspect(r, robotId, u, "시연: 소방 관제(이상)");
                 waitTask(r, task, 1200, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
                 reportGrades(r, task);
-                long exit = jdbc.sql("SELECT count(*) FROM alert WHERE type = 'EXIT_BLOCKED' AND state <> 'RESOLVED'").query(Long.class).single();
+                long exit = jdbc.sql("SELECT count(*) FROM alert WHERE map = 'sim' AND type = 'EXIT_BLOCKED' AND state <> 'RESOLVED'").query(Long.class).single();
                 say(r, exit > 0 ? "warn" : "error", exit > 0 ? "P3 · 비상구 앞 통로 막힘 → 경고" : "비상구 앞 통로 막힘 경고가 열리지 않았습니다");
             }
             case "rules-gauge" -> {
@@ -329,14 +330,15 @@ public class DemoService {
                 reportGrades(r, task);
             }
             case "reset" -> {
-                for (var i : incidents.list(true, 50)) {
+                for (var i : incidents.list(true, 50, "sim")) {
+                    if (!"sim".equals(i.get("map"))) continue;
                     long id = ((Number) i.get("incidentId")).longValue();
                     incidents.closeByUser(id, "DISMISSED", u, "시연 초기화");
                     say(r, "info", "사건 #" + id + " 닫음");
                 }
                 int heat = jdbc.sql("""
                         UPDATE alert SET state = 'RESOLVED', resolved_by = ?, resolved_at = now(), updated_at = now(), comment = '시연 초기화'
-                        WHERE type = 'HEAT_WARNING' AND state <> 'RESOLVED'""").param(u.login()).update();
+                        WHERE map = 'sim' AND type = 'HEAT_WARNING' AND state <> 'RESOLVED'""").param(u.login()).update();
                 if (heat > 0) {
                     say(r, "info", "열원 경고 " + heat + "건 풂");
                 }
@@ -350,23 +352,35 @@ public class DemoService {
     }
 
     // ------------------------------------------------------------- 단계
-    /** 시뮬레이션 로봇(연결된 ROSBRIDGE 로봇)을 찾는다. */
+    /** 시연에 지정된 로봇의 연결 상태를 확인한다. */
     private long simRobot(Run r) {
+        JsonNode list;
         try {
-            JsonNode list = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class);
-            if (list != null) {
-                for (JsonNode x : list) {
-                    if (x.path("enabled").asBoolean() && x.path("connected").asBoolean()
-                            && "ROSBRIDGE".equals(x.path("adapterType").asText())) {
-                        say(r, "info", "로봇 " + x.path("code").asText());
-                        return x.path("robotId").asLong();
-                    }
-                }
-            }
+            list = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class);
         } catch (Exception e) {
             throw new Abort("로봇 서비스에 연결할 수 없습니다: " + e.getMessage());
         }
-        throw new Abort("연결된 시뮬레이션 로봇이 없습니다");
+        String label = "시뮬레이션 로봇 " + SIM_ROBOT_CODE;
+        if (list == null || !list.isArray()) {
+            throw new Abort("로봇 목록을 조회할 수 없습니다");
+        }
+        for (JsonNode x : list) {
+            if (!SIM_ROBOT_CODE.equals(x.path("code").asText())) {
+                continue;
+            }
+            if (!x.path("enabled").asBoolean()) {
+                throw new Abort(label + "이 비활성화되어 있습니다");
+            }
+            if (!"ROSBRIDGE".equals(x.path("adapterType").asText())) {
+                throw new Abort(label + "의 연결 방식이 ROSBRIDGE가 아닙니다");
+            }
+            if (!x.path("connected").asBoolean()) {
+                throw new Abort(label + "이 연결되어 있지 않습니다");
+            }
+            say(r, "info", label);
+            return x.path("robotId").asLong();
+        }
+        throw new Abort(label + "이 등록되어 있지 않습니다");
     }
 
     /** 시뮬레이션 도구 실행(로봇 서비스 → sim 의 sim_control 노드). */
@@ -429,7 +443,7 @@ public class DemoService {
     }
 
     private long lastIncident() {
-        var l = incidents.list(false, 1);
+        var l = incidents.list(false, 1, "sim");
         return l.isEmpty() ? 0 : ((Number) l.get(0).get("incidentId")).longValue();
     }
 
@@ -437,9 +451,9 @@ public class DemoService {
         say(r, "wait", "열원 발견 → 사건 생성을 기다림");
         for (int i = 0; i < Math.max(1, timeoutSec / 2); i++) {
             check(r);
-            for (var x : incidents.list(true, 5)) {
+            for (var x : incidents.list(true, 5, "sim")) {
                 long id = ((Number) x.get("incidentId")).longValue();
-                if (id > after) {
+                if ("sim".equals(x.get("map")) && id > after) {
                     say(r, "ok", "사건 #" + id + " 생성 (" + ("HEAT".equals(x.get("type")) ? "열원 확인" : "화재") + ")");
                     return id;
                 }
@@ -490,6 +504,7 @@ public class DemoService {
         check(r);
         List<Long> ids = new ArrayList<>();
         for (var p : store.points(false)) {
+            if (!"sim".equals(p.get("map"))) continue;
             if (codes.contains(String.valueOf(p.get("code")))) {
                 ids.add(((Number) p.get("point_id")).longValue());
             }
@@ -529,6 +544,7 @@ public class DemoService {
     /** 지점에 규칙이 하나도 없으면 시연용 규칙을 만든다. 이미 있으면 그대로 쓴다. */
     private void ensureRules(Run r) {
         for (var p : store.points(false)) {
+            if (!"sim".equals(p.get("map"))) continue;
             String code = String.valueOf(p.get("code"));
             String json = DEMO_RULES.get(code);
             long pid = ((Number) p.get("point_id")).longValue();

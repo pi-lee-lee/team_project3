@@ -53,10 +53,14 @@ export default function PlanForm() {
 
   useEffect(() => {
     if (f.robotId === null && robots.data?.length) {
-      const r = robots.data.find((x) => x.enabled && x.connected) ?? robots.data.find((x) => x.enabled);
-      if (r) set({ robotId: r.robotId });
+      const enabled = robots.data.filter(r => r.enabled);
+      if (enabled.length === 1) set({ robotId: enabled[0].robotId });
     }
   }, [robots.data, f.robotId]);
+
+  const map = robots.data?.find(r => r.robotId === f.robotId)?.map;
+  const available = (points.data ?? []).filter(p => !!map?.trim() && p.map === map);
+  const order = f.order.filter(id => available.some(p => p.point_id === id));
 
   const togglePoint = (pid: number) => set({ order: f.order.includes(pid) ? f.order.filter((x) => x !== pid) : [...f.order, pid] });
   const toggleDay = (d: number) => set({ days: f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d].sort() });
@@ -64,7 +68,7 @@ export default function PlanForm() {
   const body = (): ScheduleInput => {
     const k = f.kind;
     return {
-      name: f.name.trim(), robotId: f.robotId!, pointIds: f.order, note: f.note, kind: k, enabled: f.enabled,
+      name: f.name.trim(), robotId: f.robotId!, pointIds: order, note: f.note, kind: k, enabled: f.enabled,
       runAt: k === 'ONCE' || k === 'INTERVAL' ? f.runAt || null : null,
       intervalMinutes: k === 'INTERVAL' ? Number(f.intervalMinutes) : null,
       timeOfDay: k === 'DAILY' || k === 'WEEKLY' ? f.timeOfDay : null,
@@ -88,7 +92,7 @@ export default function PlanForm() {
     });
   });
 
-  const ready = !!f.name.trim() && !!f.robotId && f.order.length > 0;
+  const ready = !!f.name.trim() && !!f.robotId && order.length > 0;
   const back = editId ? { to: `/app/plans/${editId}`, label: f.name || '점검' } : { to: '/app/plans', label: '점검' };
 
   return (
@@ -98,7 +102,10 @@ export default function PlanForm() {
         <Group>
           <Field label="이름"><input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="예: 평일 아침 순회" /></Field>
           <Field label="로봇">
-            <Picker variant="field" label="로봇" value={f.robotId} onChange={(v) => set({ robotId: v })}
+            <Picker variant="field" label="로봇" value={f.robotId} onChange={(v) => {
+              const next = robots.data?.find(r => r.robotId === v)?.map;
+              set({ robotId: v, order: order.filter(id => points.data?.some(p => p.point_id === id && p.map === next)) });
+            }}
               options={(robots.data ?? []).filter((r) => r.enabled).map((r) => ({
                 value: r.robotId, label: `${r.code} · ${r.name}`, sub: r.connected ? (r.mission ? '작업 중' : '연결됨') : '연결 안 됨',
               }))} />
@@ -108,8 +115,8 @@ export default function PlanForm() {
 
         <Group header={<>점검 구간 · 고른 순서대로 방문{f.order.length > 0 && <button onClick={() => set({ order: [] })}>모두 해제</button>}</>}
           footer="지점을 누른 순서가 로봇이 방문하는 순서입니다. 다시 누르면 빠집니다.">
-          {points.data?.map((p) => {
-            const i = f.order.indexOf(p.point_id);
+          {available.map((p) => {
+            const i = order.indexOf(p.point_id);
             return (
               <Row key={p.point_id} onClick={() => togglePoint(p.point_id)}
                 title={<span className="row"><span className={`order-num ${i < 0 ? 'off' : ''}`}>{i >= 0 ? i + 1 : ''}</span>{p.code} {p.name}</span>}

@@ -27,8 +27,8 @@ public class IncidentController {
 
     @GetMapping("/api/incidents")
     public List<Map<String, Object>> list(@RequestParam(defaultValue = "all") String state,
-                                          @RequestParam(defaultValue = "50") int limit) {
-        return incidents.list("open".equalsIgnoreCase(state), limit);
+                                          @RequestParam(defaultValue = "50") int limit, @RequestParam(required = false) String map) {
+        return incidents.list("open".equalsIgnoreCase(state), limit, map);
     }
 
     @GetMapping("/api/incidents/{id}")

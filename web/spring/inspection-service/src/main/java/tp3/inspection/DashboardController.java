@@ -83,7 +83,7 @@ public class DashboardController {
     }
 
     private List<Map<String, Object>> points() {
-        return jdbc.sql("SELECT p.point_id, p.code, p.name, p.x, p.y, p.yaw_deg,"
+        return jdbc.sql("SELECT p.point_id, p.map, p.code, p.name, p.x, p.y, p.yaw_deg,"
                 + " s.observation_id, s.task_id, s.status, s.reason_code, s.captured_at, s.has_image, s.verdict,"
                 + " s.review_result,"
                 // 규칙 등급: 그 지점의 켜진 규칙마다 가장 최근 결과 가운데 가장 나쁜 것(3 비상 2 경고 1 판독 불가 0 정상, 규칙·결과가 없으면 null)

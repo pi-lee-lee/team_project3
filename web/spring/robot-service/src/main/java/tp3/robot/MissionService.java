@@ -99,14 +99,14 @@ public class MissionService {
     }
 
     // ------------------------------------------------------------- 요청
-    public synchronized Map<String, Object> submit(long missionId, long robotId, String kind, List<Waypoint> waypoints) {
+    public synchronized Map<String, Object> submit(long missionId, long robotId, String map, String kind, List<Waypoint> waypoints) {
         boolean response = "RESPONSE".equals(kind);
         var existing = repo.mission(missionId);
         if (existing.isPresent()) {
             return Map.of("missionId", missionId, "state", existing.get().state(), "duplicate", true);
         }
         repo.robot(robotId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "로봇이 없습니다"));
-        RobotAdapter adapter = registry.adapter(robotId);
+        RobotAdapter adapter = registry.adapterOnMap(robotId, map);
         if (runningByRobot.containsKey(robotId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇이 다른 점검 작업을 수행 중입니다");
         }

@@ -236,6 +236,11 @@ public class RobotController {
         if (!c.isObject()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "config 는 JSON 객체여야 합니다");
         }
+        if (c.has("map") && (!c.path("map").isTextual() || c.path("map").asText().length() > 64
+                || !c.path("map").asText().equals(c.path("map").asText().strip())))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지도 이름은 양쪽 공백 없이 64자 이내로 입력하세요");
+        if (c.has("physical") && !c.path("physical").isBoolean())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실물 여부는 참 또는 거짓이어야 합니다");
         return c.toString();
     }
 
@@ -258,12 +263,15 @@ public class RobotController {
         var lease = control.holder(r.robotId());
         m.put("control", lease == null ? null : lease.view());
         m.put("mission", missions.active(r.robotId()));
-        if (withConfig) {
-            try {
-                m.put("config", om.readTree(r.config()));
-            } catch (Exception e) {
-                m.put("config", r.config());
-            }
+        try {
+            JsonNode cfg = om.readTree(r.config());
+            m.put("map", cfg.path("map").textValue());
+            m.put("physical", cfg.path("physical").asBoolean(false));
+            if (withConfig) m.put("config", cfg);
+        } catch (Exception e) {
+            m.put("map", null);
+            m.put("physical", false);
+            if (withConfig) m.put("config", r.config());
         }
         return m;
     }

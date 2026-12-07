@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from e2e_test import ENV, Client, check, wait   # noqa: E402  (로그인·대기 도우미를 같이 쓴다)
+from e2e_test import ENV, SIM_ROBOT_CODE, Client, check, connected_sim_robot, wait   # noqa: E402  (로그인·대기 도우미를 같이 쓴다)
 
 ROOT = Path(__file__).resolve().parent.parent
 TAG = '[e2e]'                    # 이 시험이 만든 규칙의 이름 머리. 시작할 때 지우고 다시 만든다
@@ -129,7 +129,7 @@ def rules_on_others(admin, by):
 
 def open_exit_alerts(user):
     s, alerts = user.get('/api/alerts?state=OPEN,ACKED&limit=200')
-    return [a for a in alerts if a['type'] == 'EXIT_BLOCKED' and a.get('point_code') == 'P3']
+    return [a for a in alerts if a.get('map') == 'sim' and a['type'] == 'EXIT_BLOCKED' and a.get('point_code') == 'P3']
 
 
 def open_rule_alerts(user, rule_ids):
@@ -235,13 +235,15 @@ def set_mode(sup, mode):
 
 
 def close_open_incidents(sup):
-    s, inc = sup.get('/api/incidents?state=open')
+    s, inc = sup.get('/api/incidents?map=sim&state=open')
     for i in inc:
+        if i.get('map') != 'sim':
+            continue
         sup.post(f"/api/incidents/{i['incidentId']}/dismiss", {'comment': 'e2e 정리'})
 
 
 def wait_incident(user, since_id, timeout=120):
-    return wait(lambda: (lambda s, l: next((i for i in l if i['incidentId'] > since_id), None))(*user.get('/api/incidents?state=open')),
+    return wait(lambda: (lambda s, l: next((i for i in l if i.get('map') == 'sim' and i['incidentId'] > since_id), None))(*user.get('/api/incidents?map=sim&state=open')),
                 timeout, '사건 생성')
 
 
@@ -257,7 +259,7 @@ def wait_state(user, iid, states, timeout=900):
 
 
 def last_incident_id(user):
-    s, l = user.get('/api/incidents?state=all&limit=1')
+    s, l = user.get('/api/incidents?map=sim&state=all&limit=1')
     return l[0]['incidentId'] if l else 0
 
 
@@ -385,7 +387,7 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
         check(hc.get('result') == 'WARNING' and len(hc.get('looks', [])) >= 2, f"열원 앞에서 {len(hc.get('looks', []))}번 확인 → 과열 {hc.get('looks')}")
         check('LAUNCH_ORDERED' not in types and launcher(user, rid).get('remaining') == left, '과열은 쏘지 않음')
         s, alerts = user.get('/api/alerts?state=OPEN,ACKED')
-        heat = [a for a in alerts if a['type'] == 'HEAT_WARNING']
+        heat = [a for a in alerts if a.get('map') == 'sim' and a['type'] == 'HEAT_WARNING']
         check(any(a['ref_kind'] == 'incident' and a['ref_id'] == iid for a in heat), '열원 경고(HEAT_WARNING) 열림 · 사건(사진)으로 이어짐')
         check_resumed(user, iid, pid)
         print('     같은 과열이 그대로인 채로 다시 순찰 → 열린 경고가 있어 들르지 않음')
@@ -396,7 +398,7 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
         check(tool('fire', 'set', HEAT_SPOT, 'normal')[0], f'{HEAT_SPOT} 열화상 사진을 정상으로')
         t = wait_task(user, patrol(user, rid, by, ['P3', 'P4'], '순찰: 과열 해소'))
         s, alerts = user.get('/api/alerts?state=OPEN,ACKED')
-        check(t['status'] == 'COMPLETED' and not any(a['type'] == 'HEAT_WARNING' for a in alerts), '다음 순찰에서 정상 → 열원 경고 해제')
+        check(t['status'] == 'COMPLETED' and not any(a.get('map') == 'sim' and a['type'] == 'HEAT_WARNING' for a in alerts), '다음 순찰에서 정상 → 열원 경고 해제')
 
     print('[소화액 투척] 4. 오탐: 사진은 정상인데 감지 보고만 옴')
     base = last_incident_id(user)
@@ -412,7 +414,7 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
     inc = wait_incident(user, base)
     d = wait_state(user, inc['incidentId'], ('DISMISSED',))
     s, alerts = user.get('/api/alerts?state=OPEN,ACKED')
-    check(inc['type'] == 'HEAT' and not any(a['type'] == 'HEAT_WARNING' for a in alerts), f"가 보니 정상 → 경고 없이 기록만 ({d['closeReason']})")
+    check(inc['type'] == 'HEAT' and not any(a.get('map') == 'sim' and a['type'] == 'HEAT_WARNING' for a in alerts), f"가 보니 정상 → 경고 없이 기록만 ({d['closeReason']})")
 
     print('[소화액 투척] 5. 닫은 뒤에도 감지가 계속되면 다시 연다')
     set_mode(sup, 'APPROVAL')
@@ -453,12 +455,10 @@ def main():
     user = login('user1', demo)
     sup = login('sup1', demo)
     # 서비스를 막 다시 띄운 직후에는 로봇 연결(rosbridge)이 잡힐 때까지 잠깐 걸린다
-    robot = wait(lambda: (lambda s, robots: next((r for r in robots if r['enabled'] and r['connected']
-                                                  and r['adapterType'] == 'ROSBRIDGE'), None) if s == 200 else None)(
-        *user.get('/api/robots')), 90, '연결된 로봇 찾기')
+    robot = wait(lambda: connected_sim_robot(user), 90, f'{SIM_ROBOT_CODE} 연결')
     rid = robot['robotId']
     s, pts = wait(lambda: (lambda s, p: (s, p) if s == 200 else None)(*user.get('/api/points')), 60, '점검 지점 조회')
-    by = {p['code']: p['point_id'] for p in pts}
+    by = {p['code']: p['point_id'] for p in pts if p.get('map') == 'sim'}
     check({'P1', 'P2', 'P3', 'P4'} <= set(by), f"로봇 {robot['code']} 연결, 점검 지점 P1~P4")
     try:
         if a.only in (None, 'rules'):

@@ -40,6 +40,8 @@ export interface Pose { x: number; y: number; yaw: number }
 export interface ControlLease { kind: 'USER' | 'MISSION'; userId: number; login: string; since: string }
 
 export interface RobotSummary {
+  map: string | null;
+  physical: boolean;
   robotId: number;
   code: string;
   name: string;
@@ -66,6 +68,7 @@ export interface RobotStatus extends RobotSummary {
 }
 
 export interface Point {
+  map: string;
   point_id: number;
   code: string;
   name: string;
@@ -316,6 +319,7 @@ export interface CheckResponse {
 }
 
 export interface AlertRow {
+  map: string | null;
   alert_id: number; type: string; grade: 'WARNING' | 'EMERGENCY'; state: 'OPEN' | 'ACKED' | 'RESOLVED';
   title: string; detail: string | null;
   point_id: number | null; point_code: string | null; point_name: string | null; x: number | null; y: number | null;
@@ -337,6 +341,7 @@ export interface IncidentEvent {
   actor: string | null; occurred_at: string | number;
 }
 export interface Incident {
+  map: string | null;
   incidentId: number; type: string; state: IncidentState; grade: Grade;
   x: number; y: number; poseQuality: number | null; detectedBy: number;
   launchMode: LaunchMode; responderId: number | null; taskId: number | null;
@@ -353,6 +358,7 @@ export type Settings = Record<string, unknown>;
 
 /** 관제 대시보드 요약(inspection-service DashboardController) */
 export interface DashPoint {
+  map: string;
   point_id: number; code: string; name: string; x: number; y: number; yaw_deg: number;
   observation_id: number | null; task_id: number | null; status: 'CAPTURED' | 'UNABLE' | null;
   reason_code: string | null; captured_at: string | number | null; has_image: boolean | null;
@@ -458,7 +464,7 @@ export interface Api {
   // 지점
   points(): Promise<Point[]>;
   adminPoints(): Promise<Point[]>;
-  savePoint(p: { point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null }): Promise<Point>;
+  savePoint(p: { map: string; point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null }): Promise<Point>;
   pointHistory(id: number): Promise<{ point: Point; observations: Observation[] }>;
   // 작업
   tasks(group?: string): Promise<TaskRow[]>;

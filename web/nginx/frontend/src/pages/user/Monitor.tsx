@@ -54,6 +54,7 @@ export default function Monitor() {
   const st = usePoll(() => (robotId ? api.robotStatus(robotId) : Promise.resolve(null)), 1000, [robotId]);
   const act = useAction();
   const s = st.data;
+  const selectedMap = s && s.robotId === robotId ? s.map : null;
   const iHold = !!s?.control && s.control.kind === 'USER' && s.control.userId === me?.userId;
   const canAcquire = !!s?.connected && (!s?.control || iHold);
   const acquire = () => act.run(async () => { await api.acquireControl(robotId!); await st.reload(); });
@@ -74,7 +75,7 @@ export default function Monitor() {
           <div className="main-view">
             {mode === 'camera'
               ? <CameraView robotId={robotId} s={s} iHold={iHold} canAcquire={canAcquire} onAcquire={acquire} />
-              : <MapPanel key={robotId} robotId={robotId} iHold={iHold && s?.robotId === robotId}
+              : <MapPanel map={selectedMap} key={JSON.stringify([robotId, selectedMap])} robotId={robotId} iHold={iHold && s?.robotId === robotId}
                   navReady={!!(s?.robotId === robotId && s.connected && s.navReady && s.localized)} />}
           </div>
           <div className="side">
@@ -255,7 +256,7 @@ export function drawRobot(g: CanvasRenderingContext2D, cx: number, cy: number, y
   g.restore();
 }
 
-function MapPanel({ robotId, iHold, navReady }: { robotId: number; iHold: boolean; navReady: boolean }) {
+function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robotId: number; iHold: boolean; navReady: boolean }) {
   const api = useApi();
   const info = usePoll<MapInfo | null>(() => api.mapInfo(robotId).catch(() => null), 10000, [robotId]);
   // 로봇 위치 토픽(/inspection/map_pose)이 5Hz 이므로 같은 주기로 받는다. 사이 프레임은 아래에서 보간해 그린다.
@@ -263,6 +264,7 @@ function MapPanel({ robotId, iHold, navReady }: { robotId: number; iHold: boolea
   const robotLayer = useRef<HTMLCanvasElement>(null);
   const anim = useRef<{ from: Pose | null; to: Pose | null; t0: number }>({ from: null, to: null, t0: 0 });
   const shown = useRef<Pose | null>(null);
+  const incidents = usePoll(() => api.incidents(true), 3000);
   const points = usePoll<Point[]>(() => api.points(), 0);
   // 설정 "주행 경로 표시(제어기 방향)": 켜 두었을 때만 주황 실선을 그린다(기본은 숨김)
   const settings = usePoll(() => api.settings().catch(() => null), 10000);
@@ -372,11 +374,17 @@ function MapPanel({ robotId, iHold, navReady }: { robotId: number; iHold: boolea
       g.stroke();
     }
     // 점검 지점
-    points.data?.forEach((p) => {
+    points.data?.filter(p => !!map?.trim() && p.map === map).forEach((p) => {
       g.strokeStyle = '#30b0c7'; g.lineWidth = 2; g.fillStyle = '#fff';
       g.beginPath(); g.arc(toPx(p.x), toPy(p.y), 6, 0, Math.PI * 2); g.fill(); g.stroke();
       g.fillStyle = '#30b0c7'; g.font = '600 11px -apple-system, system-ui, sans-serif'; g.textAlign = 'center';
       g.fillText(p.code, toPx(p.x), toPy(p.y) - 10);
+    });
+    incidents.data?.filter(i => !!map?.trim() && i.map === map).forEach(i => {
+      g.fillStyle = '#ff3b30';
+      g.beginPath(); g.arc(toPx(i.x), toPy(i.y), 5, 0, Math.PI * 2); g.fill();
+      g.font = '600 11px system-ui'; g.textAlign = 'center';
+      g.fillText('사건 #' + i.incidentId, toPx(i.x), toPy(i.y) - 9);
     });
     // 목적지와 도착 방향(드래그로 지정)
     const goal: Target | null = target
@@ -395,7 +403,7 @@ function MapPanel({ robotId, iHold, navReady }: { robotId: number; iHold: boolea
         g.closePath(); g.fillStyle = '#af52de'; g.fill();
       }
     }
-  }, [m, img, view.data, points.data, target, cssScale, showControl, zones.data, draft, picked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [m, img, map, view.data, points.data, incidents.data, target, cssScale, showControl, zones.data, draft, picked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 새 위치가 오면 지금 그려진 위치에서 새 위치로 POSE_MS 동안 옮겨 간다
   useEffect(() => {

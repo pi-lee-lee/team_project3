@@ -52,10 +52,10 @@ public class DetectionForwarder {
         f.setReadTimeout(10000);
         this.http = RestClient.builder().baseUrl(inspectionUrl).requestFactory(f).build();
         this.missions = missions;
-        registry.setDetectionListener((robotId, data) -> pool.submit(() -> forward(robotId, data)));
+        registry.setDetectionListener((robotId, map, data) -> pool.submit(() -> forward(robotId, map, data)));
     }
 
-    private void forward(long robotId, String data) {
+    private void forward(long robotId, String map, String data) {
         try {
             JsonNode d = om.readTree(data);
             String detId = d.path("detId").asText("");
@@ -63,13 +63,20 @@ public class DetectionForwarder {
             if (detId.isBlank()) {
                 return;
             }
-            Long last = sentAt.get(detId);
-            if (grade.equals(sent.get(detId)) && last != null && System.currentTimeMillis() - last < RESEND_MS) {
+            // 로봇에 지도가 지정되지 않았어도 감지는 버리지 않는다. 지도 없이 넘기면 inspection-service 가
+            // 사건(출동)은 만들지 않고 경고로만 남긴다.
+            if (map != null && map.isBlank()) {
+                map = null;
+            }
+            String m = map == null ? "" : map;
+            String key = robotId + ":" + m.length() + ":" + m + ":" + detId;
+            Long last = sentAt.get(key);
+            if (grade.equals(sent.get(key)) && last != null && System.currentTimeMillis() - last < RESEND_MS) {
                 return;
             }
             boolean first = last == null;
             ObjectNode meta = om.createObjectNode();
-            meta.put("robotId", robotId).put("detId", detId).put("kind", d.path("kind").asText("THERMAL"))
+            meta.put("map", map).put("robotId", robotId).put("detId", detId).put("kind", d.path("kind").asText("THERMAL"))
                     .put("grade", grade).put("x", d.path("x").asDouble()).put("y", d.path("y").asDouble())
                     .put("capturedAt", d.path("stamp").asText(Instant.now().toString()));
             if (d.hasNonNull("value")) {
@@ -102,8 +109,8 @@ public class DetectionForwarder {
             }
             http.post().uri("/internal/detections").contentType(MediaType.MULTIPART_FORM_DATA).body(form).retrieve()
                     .toBodilessEntity();
-            sent.put(detId, grade);
-            sentAt.put(detId, System.currentTimeMillis());
+            sent.put(key, grade);
+            sentAt.put(key, System.currentTimeMillis());
             if (sent.size() > 500) {
                 sent.clear();
                 sentAt.clear();

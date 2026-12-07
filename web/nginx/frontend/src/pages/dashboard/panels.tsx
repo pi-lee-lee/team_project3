@@ -107,7 +107,13 @@ function RobotTabs({ d }: { d: DashData }) {
   );
 }
 
-function MapPanel({ d, open }: PanelProps) {
+function MapPanel(props: PanelProps) {
+  const r = props.d.robots.find(x => x.robotId === props.d.robotId);
+  return <RobotMap key={JSON.stringify([r?.robotId, r?.map])} {...props} />;
+}
+
+function RobotMap({ d, open }: PanelProps) {
+  const map = d.robots.find(r => r.robotId === d.robotId)?.map;
   const api = useApi();
   // 설정 "주행 경로 표시(제어기 방향)": 켜 두었을 때만 주황 실선을 그린다(기본은 숨김)
   const settings = usePoll(() => api.settings().catch(() => null), 10000);
@@ -123,6 +129,7 @@ function MapPanel({ d, open }: PanelProps) {
     const i = new Image();
     i.onload = () => setImg(i);
     i.src = api.mapImageUrl(d.robotId, m.version);
+    return () => { i.onload = null; };
   }, [m?.version, d.robotId, api]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 화면은 고정 크기(1920×1080)이므로 패널 크기도 고정이다. 처음 한 번만 재면 된다.
@@ -176,7 +183,7 @@ function MapPanel({ d, open }: PanelProps) {
         <div className="dz-map-stage" style={{ width: geo.cw, height: geo.ch }}>
           <canvas ref={canvas} />
           {/* 점검 지점: 누르면 지점 상세. 색 = 가장 최근 점검 상태 */}
-          {d.overview?.points.map((p) => {
+          {d.overview?.points.filter(p => !!map?.trim() && p.map === map).map((p) => {
             const st = pointState(p);
             const current = d.view?.mission?.currentPointId === p.point_id;
             // 로봇과 겹치면 반투명: 로봇(캔버스)이 비쳐 보이게 한다. 단추는 로봇 위에 그대로 있어 눌린다
@@ -190,7 +197,7 @@ function MapPanel({ d, open }: PanelProps) {
             );
           })}
           {/* 열린 사건: 화재 위치. 누르면 사건 상세 */}
-          {d.incidents.map((i) => (
+          {d.incidents.filter(i => !!map?.trim() && i.map === map).map((i) => (
             <button key={`inc${i.incidentId}`} className="dz-fire" style={{ left: geo.toPx(i.x), top: geo.toPy(i.y) }}
               title={`사건 #${i.incidentId} · ${INCIDENT_STATE[i.state]?.[0] ?? i.state}`} onClick={() => open({ kind: 'incident', id: i.incidentId })}>
               <Icon name="flame.fill" size={20} /><span>사건 #{i.incidentId}</span>

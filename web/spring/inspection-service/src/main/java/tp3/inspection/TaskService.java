@@ -59,14 +59,7 @@ public class TaskService {
             }
             points.add(p);
         }
-        JsonNode r;
-        try {
-            r = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
-        } catch (HttpStatusCodeException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "없는 로봇입니다");
-        } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "로봇 서비스에 연결할 수 없습니다");
-        }
+        JsonNode r = validateMap(robotId, points);
         long taskId = store.insertTask(robotId, r.path("code").asText(), u.id(), u.login(), note, recheckOf, scheduleId);
         for (int i = 0; i < points.size(); i++) {
             store.insertTaskPoint(taskId, i + 1, ((Number) points.get(i).get("point_id")).longValue());
@@ -97,6 +90,25 @@ public class TaskService {
         }
     }
 
+    JsonNode validateMap(long robotId, List<Map<String, Object>> points) {
+        JsonNode r;
+        try {
+            r = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
+        } catch (HttpStatusCodeException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "없는 로봇입니다");
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "로봇 서비스에 연결할 수 없습니다");
+        }
+        String map = r == null ? null : r.path("map").textValue();
+        if (map == null || map.isBlank())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 지도가 지정되지 않았습니다");
+        for (var point : points) {
+            if (!map.equals(point.get("map")))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 지도 " + map + "와 지점 " + point.get("code") + "의 지도 " + point.get("map") + "가 다릅니다");
+        }
+        return r;
+    }
+
     private void dispatch(long taskId, long robotId, List<Map<String, Object>> points) {
         var wps = points.stream().map(p -> {
             Map<String, Object> w = new HashMap<>(Map.of(
@@ -111,7 +123,7 @@ public class TaskService {
         }).toList();
         try {
             robot.post().uri("/internal/missions").contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("missionId", taskId, "robotId", robotId, "waypoints", wps))
+                    .body(Map.of("missionId", taskId, "robotId", robotId, "map", points.get(0).get("map"), "waypoints", wps))
                     .retrieve().toBodilessEntity();
         } catch (HttpStatusCodeException e) {
             String msg = message(e);
