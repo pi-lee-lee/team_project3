@@ -153,7 +153,7 @@ def test_gauge_zone():
     cases = [('가운데·큼', dict(), None), ('작음', dict(cx=200, cy=170, r=70), None),
              ('비스듬히(가로 0.75배)', dict(squash=0.75), None), ('어두운 음영(0.7배)', dict(), 'shade'),
              ('모니터 틀 같은 검은 테두리', dict(bezel=True, r=120), None),
-             ('아래에 큰 노란 함(시뮬레이션 P4)', dict(cy=130, r=80), 'box')]
+             ('아래에 큰 노란 함(시뮬레이션 P3)', dict(cy=130, r=80), 'box')]
     for name, kw, how in cases:
         for v, z in zones.items():
             img = draw_zone_gauge(v, **kw)

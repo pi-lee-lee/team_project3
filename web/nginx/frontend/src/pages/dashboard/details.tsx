@@ -6,7 +6,7 @@ import { REASON_LABEL, ago, fmtTime, useApi, usePoll } from '../../util';
 import { Icon } from '../../Icon';
 import { EVENT_LABEL, RESULT, SOURCE, eventText } from '../user/inspectionText';
 import {
-  CHECKER_LABEL, GRADE, INCIDENT_EVENT, INCIDENT_STATE, IncidentSteps, LAUNCH_MODE, PhotoOverlay, checkText, gradeText,
+  CHECKER_LABEL, GRADE, INCIDENT_EVENT, INCIDENT_STATE, INCIDENT_TYPE, IncidentSteps, LAUNCH_MODE, PhotoOverlay, checkText, gradeText,
   incidentEventText, resultBoxes, valueText,
 } from '../user/scenarioText';
 import { fmtDur, type DashData, type Ref } from './data';
@@ -185,7 +185,7 @@ function RobotDetail({ r, d, open }: DetailProps<'robot'>) {
   );
 }
 
-// ------------------------------------------------------------------ 사건(화재 대응)
+// ------------------------------------------------------------------ 사건(화재 대응 · 열원 확인)
 function IncidentDetail({ r, d, open }: DetailProps<'incident'>) {
   const api = useApi();
   const q = usePoll(() => api.incident(r.id), 3000, [r.id]);
@@ -193,15 +193,19 @@ function IncidentDetail({ r, d, open }: DetailProps<'incident'>) {
   if (!i) return <Loading error={q.error} />;
   const robot = (id: number | null) => (id == null ? '-' : d.robots.find((x) => x.robotId === id)?.code ?? `로봇 #${id}`);
   const [label, tone] = INCIDENT_STATE[i.state] ?? [i.state, 'gray'];
-  const photos: ['detection' | 'recheck' | 'after', string][] = [['detection', '감지 사진'], ['recheck', '도착 후'], ['after', '투척 후']];
+  const heat = i.type === 'HEAT';     // 열원 확인: 투척하지 않으니 투척 후 판독 · 사진 칸은 보이지 않는다
+  const photos: ['detection' | 'recheck' | 'after', string][] = heat
+    ? [['detection', '감지 사진'], ['recheck', '도착 후 확인']]
+    : [['detection', '감지 사진'], ['recheck', '도착 후'], ['after', '투척 후']];
   return (
     <>
       <IncidentSteps incident={i} className="dz-steps" />
       <div className="dz-cols">
         <div>
           <Section title="사건">
+            <KV k="종류"><Pill tone={i.type === 'HEAT' ? 'orange' : 'red'}>{INCIDENT_TYPE[i.type] ?? '화재 감지'}</Pill>{i.type === 'HEAT' && <span className="dim"> 과열을 보고 그 앞에서 확인 — 투척하지 않는다</span>}</KV>
             <KV k="상태"><Pill tone={tone}>{label}</Pill> {i.closeReason && <span className="dim">{i.closeReason}</span>}</KV>
-            <KV k="투척 모드">{LAUNCH_MODE[i.launchMode]}</KV>
+            {i.type !== 'HEAT' && <KV k="투척 모드">{LAUNCH_MODE[i.launchMode]}</KV>}
             <KV k="위치">x {i.x.toFixed(2)} · y {i.y.toFixed(2)}</KV>
             <KV k="감지">{robot(i.detectedBy)} · {fmtTime(i.createdAt)} ({ago(i.createdAt)})</KV>
             <KV k="대응 로봇">
@@ -209,7 +213,7 @@ function IncidentDetail({ r, d, open }: DetailProps<'incident'>) {
             </KV>
             <KV k="출동 작업">{i.taskId ? <button className="dz-link" onClick={() => open({ kind: 'task', id: i.taskId! })}>작업 #{i.taskId} 보기</button> : '아직 없음'}</KV>
             <KV k="도착 후 재판독">{checkText(i.recheck)}</KV>
-            <KV k="투척 후 판독">{checkText(i.afterCheck)}</KV>
+            {!heat && <KV k="투척 후 판독">{checkText(i.afterCheck)}</KV>}
             {i.approvedBy && <KV k="승인">{i.approvedBy} · {fmtTime(i.approvedAt)}</KV>}
           </Section>
           <Section title="사진">
@@ -359,7 +363,7 @@ export const DETAILS: DetailTable = {
   robot: { title: () => '로봇 상세', icon: 'cpu', Body: RobotDetail },
   schedule: { title: (r) => `점검 계획 #${r.id}`, icon: 'calendar.badge.clock', Body: ScheduleDetail },
   point: { title: () => '점검 지점', icon: 'mappin.and.ellipse', Body: PointDetail },
-  incident: { title: (r) => `화재 사건 #${r.id}`, icon: 'flame.fill', Body: IncidentDetail },
+  incident: { title: (r) => `사건 #${r.id}`, icon: 'flame.fill', Body: IncidentDetail },
   tasks: { title: (r) => GROUP[r.group], icon: 'checklist', Body: TaskList },
   system: { title: () => '시스템 상태', icon: 'server.rack', Body: SystemDetail },
 };

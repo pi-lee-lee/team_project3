@@ -13,14 +13,21 @@
 투척 흉내: 모의 투척 기구(mock_launcher)가 투척을 마쳤다고 알리면(/inspection/actuator_status, state DONE)
 EXTINGUISH_SEC(기본 4초, 환경변수 SIM_EXTINGUISH_SEC) 뒤 fire.sh extinguish 로 화재 사진을 꺼짐(정상)으로 바꾼다
 — 소화액을 맞고 불이 꺼진 것처럼. 0 이면 바꾸지 않는다(투척 뒤에도 불이 남는 경우 시험).
+
+소화기 무작위: 로봇에 P1(소화기 앞)으로 가는 목표가 오면(/inspection/goal, 목표 좌표가 P1 에서 0.3m 안) target.sh extinguisher roll 로
+사진을 '있음'(대개) · '없음' 가운데 하나로 바꾼다 — 순찰할 때마다 소화기가 있을 수도 없을 수도 있다. 시험 · 시연처럼 상태를
+정해 두면(target.sh extinguisher restore · remove · reset) 바뀌지 않고, target.sh extinguisher random 으로 다시 켠다.
 """
 import json
 import os
 import queue
 import re
 import subprocess
+import math
+import sys
 import threading
 import time
+from pathlib import Path
 
 import rclpy
 from rclpy.node import Node
@@ -31,6 +38,11 @@ ARG_OK = re.compile(r'^[A-Za-z0-9._=\-]{1,60}$')
 TIMEOUT_SEC = 150
 EXTINGUISH_SEC = float(os.environ.get('SIM_EXTINGUISH_SEC', '') or 4)
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'worlds'))
+import world_spec as W  # noqa: E402
+
+P1 = W.POINTS['P1']      # (x, y, yaw 도) — 소화기 앞
+
 
 class SimControl(Node):
     def __init__(self):
@@ -39,6 +51,8 @@ class SimControl(Node):
         self.create_subscription(String, '/sim/command', self.on_command, 10)
         self.create_subscription(String, '/inspection/actuator_status', self.on_actuator, 10)
         self.launched = set()          # 이미 꺼 준 투척 명령(재전송된 DONE 은 다시 끄지 않는다)
+        self.create_subscription(String, '/inspection/goal', self.on_goal, 10)
+        self.rolled = set()            # 이미 소화기 무작위를 굴린 목표(같은 목표가 다시 와도 한 번만)
         self.done = {}                 # id → 결과(재전송용)
         self.seen = set()
         self.jobs = queue.Queue()
@@ -74,6 +88,19 @@ class SimControl(Node):
             self.jobs.put((f'extinguish-{cid}', 'fire', ['extinguish']))
         threading.Thread(target=later, daemon=True).start()
         self.get_logger().info(f'투척 {cid} 끝 → {EXTINGUISH_SEC:.0f}초 뒤 화재 사진을 꺼짐으로')
+
+    def on_goal(self, msg):
+        try:
+            d = json.loads(msg.data)
+            gid, x, y = str(d['goalId']), float(d['x']), float(d['y'])
+        except (ValueError, KeyError, TypeError):
+            return
+        if gid in self.rolled or math.hypot(x - P1[0], y - P1[1]) > 0.3:
+            return
+        self.rolled.add(gid)
+        if len(self.rolled) > 500:
+            self.rolled.clear()
+        self.jobs.put((f'roll-{gid}', 'target', ['extinguisher', 'roll']))
 
     def work(self):
         while True:

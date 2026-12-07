@@ -30,8 +30,7 @@ TERMINAL = ('COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED')
 # 로봇의 도착 방향 허용 오차(0.15rad)만큼 대상이 사진에서 좌우로 ±15% 쯤 움직이므로, 영역은 가로 전체로 두고
 # 세로로만 나눈다(표시등·계기판은 상자 위쪽에 있다). 그래서 소화기는 '있다/없다'만 가린다 — '옆으로 옮겨짐'은
 # 이 영역으로는 가릴 수 없다.
-# 지점: P1 = 소화기 사진 판(인식 모델 fire_v1), P3 = 비상구 표시등, P4 = 분전반 계기판.
-# P2(받침만 있는 사진 판, 늘 '없음')는 비교용이라 이 시나리오에 넣지 않는다.
+# 지점: P1 = 소화기 사진 판(인식 모델 fire_v1), P2 = 비상구 표시등, P3 = 분전반 계기판.
 RULES = {
     'P1': [{
         'name': f'{TAG} 소화기 비치', 'kind': 'OBJECT',
@@ -41,15 +40,15 @@ RULES = {
         'grading': {'type': 'map', 'default': 'UNKNOWN',
                     'map': {'IN_REGION': 'NORMAL', 'OUT_OF_REGION': 'WARNING', 'MISSING': 'WARNING'}},
     }],
-    # P3 = 비상구 표시등. 이상은 비상구 앞 상자로 만든다(표시등 빨강은 함께 켜 두는 표시) — 판단은 상자로 막힌 것(경고)
-    'P3': [{
+    # P2 = 비상구 표시등. 이상은 비상구 앞 상자로 만든다(표시등 빨강은 함께 켜 두는 표시) — 판단은 상자로 막힌 것(경고)
+    'P2': [{
         'name': f'{TAG} 상태 표시등', 'kind': 'LAMP', 'params': {},
         'regions': {'INSPECTOR': [0.0, 0.0, 1.0, 0.33]},
         'grading': {'type': 'map', 'default': 'UNKNOWN',
                     'map': {'green': 'NORMAL', 'yellow': 'WARNING', 'red': 'WARNING', 'off': 'WARNING'}},
     }],
-    # P4 = 시연 압력계 사진(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0). 색 띠로 계기판을 찾는다. 비상은 화재만이라 노랑 · 빨강은 경고
-    'P4': [{
+    # P3 = 시연 압력계 사진(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0). 색 띠로 계기판을 찾는다. 비상은 화재만이라 노랑 · 빨강은 경고
+    'P3': [{
         'name': f'{TAG} 압력계', 'kind': 'GAUGE',
         'params': {'style': 'zone', 'minAngle': 225, 'maxAngle': -45, 'minValue': 0, 'maxValue': 1, 'unit': 'MPa'},
         'regions': {},
@@ -129,7 +128,7 @@ def rules_on_others(admin, by):
 
 def open_exit_alerts(user):
     s, alerts = user.get('/api/alerts?state=OPEN,ACKED&limit=200')
-    return [a for a in alerts if a['type'] == 'EXIT_BLOCKED' and a.get('point_code') == 'P3']
+    return [a for a in alerts if a['type'] == 'EXIT_BLOCKED' and a.get('point_code') == 'P2']
 
 
 def open_rule_alerts(user, rule_ids):
@@ -158,7 +157,7 @@ def scenario_rules(admin, user, rid, by):
     s, _ = user.post(f"/api/admin/points/{by['P1']}/rules", RULES['P1'][0])
     check(s == 403, '규칙 만들기는 관리자만')
     need = {code: len(rs) for code, rs in RULES.items()}
-    pts = [by['P1'], by['P3'], by['P4']]
+    pts = [by['P1'], by['P2'], by['P3']]
 
     print('[소방 관제] 2. 모두 정상인 상태로 점검')
     check(tool('target', 'reset')[0], '대상 원위치(압력계 정상 · 표시등 초록 · 소화기 제자리)')
@@ -175,19 +174,19 @@ def scenario_rules(admin, user, rid, by):
     d = run_task(user, rid, pts, '소방 관제: 이상')
     g = grades(results_of(user, d, need))
     print('     등급:', g)
-    o3 = next(o for o in d['observations'] if o['point_code'] == 'P3')
+    o3 = next(o for o in d['observations'] if o['point_code'] == 'P2')
     check(g['P1'][0][1] == 'WARNING' and g['P1'][0][2] == 'MISSING', '소화기 없음 → 경고')
     check(o3['status'] == 'UNABLE' and o3['reason_code'] == 'BLOCKED_NO_PATH' and o3['has_image'],
-          f"P3 비상구 앞 상자에 막혀 진입 불가 · 근거 사진 ({o3['reason']})")
-    check(g['P4'][0][1] == 'WARNING' and abs(g['P4'][0][2] - 0.9) < 0.05, f"압력계 위험 구간(0.90) → 경고 (읽은 값 {g['P4'][0][2]})")
-    alerts = wait(lambda: (lambda a: a if len(a) == 2 else None)(open_rule_alerts(user, rule_ids)), 30, '규칙 경고 2건 열림(P1 · P4)')
+          f"P2 비상구 앞 상자에 막혀 진입 불가 · 근거 사진 ({o3['reason']})")
+    check(g['P3'][0][1] == 'WARNING' and abs(g['P3'][0][2] - 0.9) < 0.05, f"압력계 위험 구간(0.90) → 경고 (읽은 값 {g['P3'][0][2]})")
+    alerts = wait(lambda: (lambda a: a if len(a) == 2 else None)(open_rule_alerts(user, rule_ids)), 30, '규칙 경고 2건 열림(P1 · P3)')
     exits = open_exit_alerts(user)
     check(len(exits) == 1 and exits[0]['grade'] == 'WARNING' and exits[0]['ref_id'] == o3['observation_id'],
           '비상구 앞 통로 막힘 경고 1건(경고, 이 관측이 근거)', str(exits))
     check(all(a['grade'] == 'WARNING' for a in alerts + exits), '모두 경고(비상 없음 — 비상은 화재만)')
     s, ov = user.get('/api/dashboard/overview')
     rank = {p['code']: p.get('grade_rank') for p in ov['points']}
-    check(rank.get('P1') == 2 and rank.get('P4') == 2, f'대시보드 지점 등급 {rank}')
+    check(rank.get('P1') == 2 and rank.get('P3') == 2, f'대시보드 지점 등급 {rank}')
     check(any(a.get('alert_id') == alerts[0]['alert_id'] for a in ov['alerts']), '대시보드 경고 목록에 표시')
     warn = next(a for a in alerts if a['grade'] == 'WARNING')
     s, a = user.post(f"/api/alerts/{warn['alert_id']}/ack", {'comment': 'e2e 확인'})
@@ -206,26 +205,26 @@ def scenario_rules(admin, user, rid, by):
     s, done = user.get('/api/alerts?state=RESOLVED&limit=50')
     check(any(a['resolved_by'] == 'SYSTEM' and (a.get('evidence') or {}).get('ruleId') in rule_ids for a in done), '해제 주체 = SYSTEM')
 
-    print('[소방 관제] 5. 압력계 단계: 정상 → 주의 → 위험 → 정상 (P4 만, 비상은 화재만이라 주의 · 위험 모두 경고)')
-    p4_rules = {rid for rid, code in rule_ids.items() if code == 'P4'}
+    print('[소방 관제] 5. 압력계 단계: 정상 → 주의 → 위험 → 정상 (P3 만, 비상은 화재만이라 주의 · 위험 모두 경고)')
+    p4_rules = {rid for rid, code in rule_ids.items() if code == 'P3'}
     first_alert = None
     for state, value, grade, zone in (('normal', 0.35, 'NORMAL', '정상 구간'), ('warning', 0.70, 'WARNING', '주의 구간'),
                                       ('danger', 0.90, 'WARNING', '위험 구간'), ('normal', 0.35, 'NORMAL', '정상 구간')):
         check(tool('target', 'gauge', state)[0], f'압력계 사진 → {state}')
-        d = run_task(user, rid, [by['P4']], f'압력계 단계: {state}')
-        res = results_of(user, d, {'P4': 1})['P4']
+        d = run_task(user, rid, [by['P3']], f'압력계 단계: {state}')
+        res = results_of(user, d, {'P3': 1})['P3']
         r = res[0]
         check(r['grade'] == grade and abs(r['value'] - value) < 0.05 and zone in (r.get('reason') or ''),
               f"{state}: {r['value']} {r['grade']} ({r.get('reason')})")
         p4 = open_rule_alerts(user, p4_rules)
         if grade == 'WARNING':
             check(len(p4) == 1 and (first_alert is None or p4[0]['alert_id'] == first_alert),
-                  f'P4 경고 한 건 유지(#{p4[0]["alert_id"] if p4 else None})')
+                  f'P3 경고 한 건 유지(#{p4[0]["alert_id"] if p4 else None})')
             first_alert = first_alert or (p4[0]['alert_id'] if p4 else None)
         elif first_alert is not None:
-            wait(lambda: not open_rule_alerts(user, p4_rules), 30, 'P4 경고 자동 해제')
-    s, hist = user.get(f"/api/points/{by['P4']}/history")
-    check(s == 200 and len(hist.get('observations', [])) >= 4, f"P4 지점 이력에 회차마다 남음({len(hist.get('observations', []))}건)")
+            wait(lambda: not open_rule_alerts(user, p4_rules), 30, 'P3 경고 자동 해제')
+    s, hist = user.get(f"/api/points/{by['P3']}/history")
+    check(s == 200 and len(hist.get('observations', [])) >= 4, f"P3 지점 이력에 회차마다 남음({len(hist.get('observations', []))}건)")
 
 
 # ---------------------------------------------------------------- 시나리오 1: 소화액 투척
@@ -318,7 +317,7 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
     base = last_incident_id(user)
     left = launcher(user, rid).get('remaining')
     check(tool('fire', 'set', FIRE_SPOT, 'emergency')[0], f'{FIRE_SPOT} 열화상 사진을 화재로 바꿈(감지 보고는 보내지 않는다)')
-    pid = patrol(user, rid, by, ['P1', 'P3', 'P4'], '순찰: 화재 발견(승인)')
+    pid = patrol(user, rid, by, ['P1', 'P2', 'P3'], '순찰: 화재 발견(승인)')
     inc = wait_incident(user, base, timeout=600)
     iid = inc['incidentId']
     check(inc['type'] == 'FIRE' and inc['launchMode'] == 'APPROVAL' and inc['grade'] == 'EMERGENCY',
@@ -356,7 +355,7 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
     set_mode(sup, 'AUTO')
     base = last_incident_id(user)
     check(tool('fire', 'set', FIRE_SPOT, 'emergency')[0], f'{FIRE_SPOT} 열화상 사진을 화재로 바꿈')
-    pid = patrol(user, rid, by, ['P1', 'P3'], '순찰: 화재 발견(자동)')
+    pid = patrol(user, rid, by, ['P1', 'P2'], '순찰: 화재 발견(자동)')
     iid = wait_incident(user, base, timeout=600)['incidentId']
     d = wait_state(user, iid, ('RESOLVED',))
     types = [e['type'] for e in d['events']]
@@ -373,7 +372,7 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
         base = last_incident_id(user)
         left = launcher(user, rid).get('remaining')
         check(tool('fire', 'set', HEAT_SPOT, 'warning')[0], f'{HEAT_SPOT} 열화상 사진을 과열로 바꿈')
-        pid = patrol(user, rid, by, ['P3', 'P4'], '순찰: 과열 발견')
+        pid = patrol(user, rid, by, ['P2', 'P3'], '순찰: 과열 발견')
         inc = wait_incident(user, base, timeout=900)
         iid = inc['incidentId']
         check(inc['type'] == 'HEAT' and inc['grade'] == 'WARNING', f"열원 확인 사건 #{iid} 위치 ({inc['x']:.2f}, {inc['y']:.2f})")
@@ -390,11 +389,11 @@ def scenario_fire(sup, user, dash, rid, by, skip_heat):
         check_resumed(user, iid, pid)
         print('     같은 과열이 그대로인 채로 다시 순찰 → 열린 경고가 있어 들르지 않음')
         base = last_incident_id(user)
-        t = wait_task(user, patrol(user, rid, by, ['P3', 'P4'], '순찰: 과열 그대로'))
+        t = wait_task(user, patrol(user, rid, by, ['P2', 'P3'], '순찰: 과열 그대로'))
         check(t['status'] == 'COMPLETED' and last_incident_id(user) == base, '새 사건 없이 순찰 완료')
         print('     사진을 정상으로 되돌리고 다시 순찰 → 경고가 스스로 풀림')
         check(tool('fire', 'set', HEAT_SPOT, 'normal')[0], f'{HEAT_SPOT} 열화상 사진을 정상으로')
-        t = wait_task(user, patrol(user, rid, by, ['P3', 'P4'], '순찰: 과열 해소'))
+        t = wait_task(user, patrol(user, rid, by, ['P2', 'P3'], '순찰: 과열 해소'))
         s, alerts = user.get('/api/alerts?state=OPEN,ACKED')
         check(t['status'] == 'COMPLETED' and not any(a['type'] == 'HEAT_WARNING' for a in alerts), '다음 순찰에서 정상 → 열원 경고 해제')
 
@@ -459,7 +458,7 @@ def main():
     rid = robot['robotId']
     s, pts = wait(lambda: (lambda s, p: (s, p) if s == 200 else None)(*user.get('/api/points')), 60, '점검 지점 조회')
     by = {p['code']: p['point_id'] for p in pts}
-    check({'P1', 'P2', 'P3', 'P4'} <= set(by), f"로봇 {robot['code']} 연결, 점검 지점 P1~P4")
+    check({'P1', 'P2', 'P3'} <= set(by), f"로봇 {robot['code']} 연결, 점검 지점 P1~P3")
     try:
         if a.only in (None, 'rules'):
             scenario_rules(admin, user, rid, by)
@@ -469,6 +468,7 @@ def main():
         rules_on_others(admin, by)
         tool('obstacle', 'clear')
         tool('target', 'reset')
+        tool('target', 'extinguisher', 'random')     # 평소 상태: 소화기 사진은 순찰마다 무작위
         tool('fire', 'reset')
     import e2e_test
     print(f'\n통과: {e2e_test.passed}개 확인')
