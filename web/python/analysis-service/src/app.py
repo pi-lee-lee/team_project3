@@ -120,14 +120,28 @@ def check_rules(jpeg: bytes, spec: dict, verdict: str, skip_on_retake: bool) -> 
     return checkers.run_rules(frame, rules, spec.get('robotKind'))
 
 
+def with_point_quality(c: dict, spec: dict | None) -> dict:
+    """기본 기준 위에 그 지점의 품질 기준(spec["quality"]: minBrightness · maxBrightness · minSharpness, 값이 있는 것만)을 덮어쓴다.
+    무늬가 적은 장면처럼 기본 기준으로는 늘 '흐림'으로 잘못 뜨는 지점만 따로 정한다. 관심 영역(roi)은 기본값 그대로."""
+    q = (spec or {}).get('quality') or {}
+    out = dict(c)
+    for k in ('minBrightness', 'maxBrightness', 'minSharpness'):
+        if isinstance(q.get(k), (int, float)):
+            out[k] = float(q[k])
+    if q:
+        out['point'] = {k: q[k] for k in q if k in ('minBrightness', 'maxBrightness', 'minSharpness')}   # 어떤 항목을 지점 값으로 썼는지
+    return out
+
+
 def fetch_rules(http: httpx.Client, obs_id: int) -> dict | None:
-    """그 관측에 걸린 규칙. 없거나(404) 받지 못하면 None — 품질 결과만 보낸다."""
+    """그 관측에 걸린 규칙과 지점 품질 기준. 받지 못하면(404 등) None — 기본 기준으로 품질만 본다.
+    규칙이 없어도 지점 품질 기준은 쓰므로 그대로 돌려준다(규칙 판독은 rules 가 있을 때만)."""
     try:
         r = http.get(f'{INSPECTION_URL}/internal/observations/{obs_id}/rules')
         if r.status_code != 200:
             return None
         spec = r.json()
-        return spec if isinstance(spec, dict) and spec.get('rules') else None
+        return spec if isinstance(spec, dict) else None
     except Exception as e:  # noqa: BLE001
         log.info('observation %s: 규칙을 받지 못함(%s) - 품질 결과만 보낸다', obs_id, e)
         return None
@@ -146,9 +160,9 @@ def process_one(conn, http: httpx.Client) -> bool:
     try:
         r = http.get(f'{INSPECTION_URL}/internal/observations/{obs_id}/image')
         r.raise_for_status()
-        result = analyze(r.content, load_criteria(conn))
         spec = fetch_rules(http, obs_id)
-        if spec:
+        result = analyze(r.content, with_point_quality(load_criteria(conn), spec))
+        if spec and spec.get('rules'):
             # 너무 어둡거나 밝은 사진은 판독하지 않고 모든 규칙을 UNKNOWN 으로 낸다(흐림만으로는 건너뛰지 않는다)
             result['results'] = check_rules(r.content, spec, 'RETAKE' if result['exposureBad'] else 'OK',
                                             skip_on_retake=True)

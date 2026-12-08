@@ -79,6 +79,9 @@ public class ApiController {
             if (b.has("exitZone")) {
                 store.updateExitZone(id, exitZone(b.path("exitZone")));
             }
+            if (b.has("quality")) {
+                quality(id, b.path("quality"));
+            }
             return store.point(id).orElseThrow();
         } catch (DuplicateKeyException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 있는 코드입니다");
@@ -97,7 +100,27 @@ public class ApiController {
         if (b.has("exitZone")) {
             store.updateExitZone(id, exitZone(b.path("exitZone")));
         }
+        if (b.has("quality")) {
+            quality(id, b.path("quality"));
+        }
         return store.point(id).orElseThrow();
+    }
+
+    /**
+     * 지점별 사진 품질 기준. body 의 "quality": {"minBrightness", "maxBrightness", "minSharpness"} — 빈 값(null)은 기본 기준을 쓴다.
+     * 밝기는 0~255, 선명도는 0 이상, 밝기 최소 < 최대.
+     */
+    private void quality(long id, JsonNode q) {
+        Double lo = q.hasNonNull("minBrightness") ? q.path("minBrightness").asDouble() : null;
+        Double hi = q.hasNonNull("maxBrightness") ? q.path("maxBrightness").asDouble() : null;
+        Double sh = q.hasNonNull("minSharpness") ? q.path("minSharpness").asDouble() : null;
+        if ((lo != null && (lo < 0 || lo > 255)) || (hi != null && (hi < 0 || hi > 255)) || (sh != null && sh < 0)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "밝기는 0~255, 선명도는 0 이상입니다");
+        }
+        if (lo != null && hi != null && lo >= hi) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "밝기 최소가 최대보다 작아야 합니다");
+        }
+        store.updateQuality(id, lo, hi, sh);
     }
 
     /** 비상구 앞 구역: [x1, y1, x2, y2](지도 좌표, m) → 정렬한 사각형. null · 빈 배열이면 지운다. 한 변이 0.3m 보다 작으면 거부. */

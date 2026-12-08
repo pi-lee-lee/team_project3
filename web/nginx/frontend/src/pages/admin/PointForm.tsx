@@ -5,9 +5,13 @@ import { ActionBar, Empty, Field, Group, Page, Switch } from '../../ui';
 import { MapPicker } from '../../MapPicker';
 import './admin.css';
 
-type Form = { map: string; code: string; name: string; description: string; x: string; y: string; yawDeg: string; active: boolean; exitZone: string };
+type Form = { map: string; code: string; name: string; description: string; x: string; y: string; yawDeg: string; active: boolean; exitZone: string;
+  minBrightness: string; maxBrightness: string; minSharpness: string };
 // 새 지점은 위치를 비워 둔다(지도를 누르거나 숫자를 넣어야 저장할 수 있다)
-const empty: Form = { map: '', code: '', name: '', description: '', x: '', y: '', yawDeg: '0', active: true, exitZone: '' };
+const empty: Form = { map: '', code: '', name: '', description: '', x: '', y: '', yawDeg: '0', active: true, exitZone: '',
+  minBrightness: '', maxBrightness: '', minSharpness: '' };
+/** 빈 칸은 null(기본 기준), 숫자가 아니면 undefined(저장 못 함) */
+const optNum = (v: string): number | null | undefined => (v.trim() === '' ? null : isNaN(Number(v)) ? undefined : Number(v));
 
 /** 비상구 앞 구역 칸: "x1, y1, x2, y2" → 숫자 네 개. 비우면 null(일반 지점), 모양이 틀리면 undefined */
 function parseZone(text: string): number[] | null | undefined {
@@ -37,6 +41,9 @@ export default function PointForm() {
       map: point.map, code: point.code, name: point.name, description: point.description ?? '',
       x: String(point.x), y: String(point.y), yawDeg: String(point.yaw_deg), active: point.active,
       exitZone: (point.exit_zone ?? '').replace(/[\[\]]/g, ''),
+      minBrightness: point.min_brightness == null ? '' : String(point.min_brightness),
+      maxBrightness: point.max_brightness == null ? '' : String(point.max_brightness),
+      minSharpness: point.min_sharpness == null ? '' : String(point.min_sharpness),
     });
     setLoaded(true);
   }, [point, loaded]);
@@ -51,12 +58,15 @@ export default function PointForm() {
   const title = pointId ? '지점 수정' : '지점 추가';
   const nums = [form.x, form.y, form.yawDeg];
   const zone = parseZone(form.exitZone);
-  const valid = !!form.map && !!form.code && !!form.name && nums.every((v) => v.trim() !== '' && !isNaN(Number(v))) && zone !== undefined;
+  const quality = { minBrightness: optNum(form.minBrightness), maxBrightness: optNum(form.maxBrightness), minSharpness: optNum(form.minSharpness) };
+  const qualityOk = Object.values(quality).every((v) => v !== undefined);
+  const valid = !!form.map && !!form.code && !!form.name && nums.every((v) => v.trim() !== '' && !isNaN(Number(v))) && zone !== undefined && qualityOk;
 
   const save = () => act.run(async () => {
     await api.savePoint({
       point_id: pointId, map: form.map, code: form.code, name: form.name, description: form.description || null,
       x: Number(form.x), y: Number(form.y), yawDeg: Number(form.yawDeg), active: form.active, exitZone: zone ?? null,
+      quality: { minBrightness: quality.minBrightness ?? null, maxBrightness: quality.maxBrightness ?? null, minSharpness: quality.minSharpness ?? null },
     });
     nav('/admin/points');
   });
@@ -110,6 +120,15 @@ export default function PointForm() {
         <Field label="비상구 앞 구역"><input value={form.exitZone} placeholder="비움 = 일반 지점 · 예: 7.15, 3.6, 8.2, 7.2"
           onChange={(e) => set({ exitZone: e.target.value })} /></Field>
         {zone === undefined && <span className="cell muted">숫자 네 개(x1, y1, x2, y2)를 쉼표로 나눠 넣으세요</span>}
+      </Group>
+
+      <Group header="사진 품질 기준 (이 지점만)"
+        footer={<>비워 두면 관리자 '분석 기준'의 기본값을 씁니다. 무늬가 적은 장면(민무늬 벽 앞 표시등 등)은 제대로 찍혀도 선명도가 낮게 나와
+          '재촬영 후보'로 잘못 뜨므로, 그런 지점만 선명도 최소를 낮춥니다. 지점은 지도마다 따로라 시뮬레이션과 실물 기준이 섞이지 않습니다.</>}>
+        <Field label="밝기 최소"><input value={form.minBrightness} placeholder="기본값" inputMode="decimal" onChange={(e) => set({ minBrightness: e.target.value })} /></Field>
+        <Field label="밝기 최대"><input value={form.maxBrightness} placeholder="기본값" inputMode="decimal" onChange={(e) => set({ maxBrightness: e.target.value })} /></Field>
+        <Field label="선명도 최소"><input value={form.minSharpness} placeholder="기본값" inputMode="decimal" onChange={(e) => set({ minSharpness: e.target.value })} /></Field>
+        {!qualityOk && <span className="cell muted">숫자를 넣거나 비워 두세요(밝기 0~255)</span>}
       </Group>
 
       <ErrorBox msg={act.error} />

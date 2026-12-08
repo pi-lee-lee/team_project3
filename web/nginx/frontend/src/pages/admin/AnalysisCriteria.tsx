@@ -32,7 +32,7 @@ export default function AnalysisCriteria() {
       </Group>
 
       <Group header="관심 영역 (사진 크기 대비 비율 0~1)"
-        footer={'관심 영역의 평균 밝기와 선명도가 기준을 벗어나면 그 사진은 "재촬영 후보"로 표시됩니다.'}>
+        footer={'관심 영역의 평균 밝기와 선명도가 기준을 벗어나면 그 사진은 "재촬영 후보"로 표시됩니다. 이 값은 기본값이고, 점검 지점 화면에서 지점마다 밝기 · 선명도 기준을 따로 정할 수 있습니다(무늬가 적은 장면 등).'}>
         {roi.map((v, i) => (
           <Field key={i} label={ROI_LABEL[i]}>
             <input type="number" step="0.05" min="0" max="1" value={v} onChange={(e) => setRoi(i, e.target.value)} />

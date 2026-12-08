@@ -186,8 +186,16 @@ public class RuleService {
         m.put("robotKind", "INSPECTOR");      // 지금은 터틀봇뿐이다. 젯봇이 붙으면 관측의 robot_kind 를 쓴다
         m.put("cameraFrame", "RGB");
         m.put("camera", null);
-        m.put("rules", "CAPTURED".equals(obs.get("status"))
-                ? rulesOfPoint(((Number) obs.get("point_id")).longValue(), true) : List.of());
+        long pointId = ((Number) obs.get("point_id")).longValue();
+        m.put("rules", "CAPTURED".equals(obs.get("status")) ? rulesOfPoint(pointId, true) : List.of());
+        // 지점별 사진 품질 기준(값이 있는 항목만). 분석 서비스가 기본 기준 위에 덮어써서 재촬영 후보를 가린다
+        Map<String, Object> q = new LinkedHashMap<>();
+        store.point(pointId).ifPresent(p -> {
+            if (p.get("min_brightness") != null) q.put("minBrightness", ((Number) p.get("min_brightness")).doubleValue());
+            if (p.get("max_brightness") != null) q.put("maxBrightness", ((Number) p.get("max_brightness")).doubleValue());
+            if (p.get("min_sharpness") != null) q.put("minSharpness", ((Number) p.get("min_sharpness")).doubleValue());
+        });
+        m.put("quality", q);
         return m;
     }
 

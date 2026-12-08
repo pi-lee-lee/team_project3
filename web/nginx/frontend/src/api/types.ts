@@ -79,6 +79,10 @@ export interface Point {
   active: boolean;
   /** 비상구 앞 구역 "[x1, y1, x2, y2]"(지도 좌표, m). 비상구 점검 지점만 있다 */
   exit_zone?: string | null;
+  /** 지점별 사진 품질 기준(null = 관리자 '분석 기준'의 기본값) */
+  min_brightness?: number | null;
+  max_brightness?: number | null;
+  min_sharpness?: number | null;
 }
 
 export type TaskStatus =
@@ -464,7 +468,8 @@ export interface Api {
   // 지점
   points(): Promise<Point[]>;
   adminPoints(): Promise<Point[]>;
-  savePoint(p: { map: string; point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null }): Promise<Point>;
+  savePoint(p: { map: string; point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null;
+    quality?: { minBrightness: number | null; maxBrightness: number | null; minSharpness: number | null } }): Promise<Point>;
   pointHistory(id: number): Promise<{ point: Point; observations: Observation[] }>;
   // 작업
   tasks(group?: string): Promise<TaskRow[]>;
