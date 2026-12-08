@@ -7,7 +7,7 @@ import { Icon } from '../../Icon';
 import { drawZone, mapGeo } from '../../mapGeo';
 import { drawRobot } from '../user/Monitor';
 import { EVENT_LABEL, eventText } from '../user/inspectionText';
-import { INCIDENT_STATE, LAUNCH_MODE, checkText } from '../user/scenarioText';
+import { INCIDENT_STATE, INCIDENT_TYPE, LAUNCH_MODE, checkText } from '../user/scenarioText';
 import { POINT_STATE_TEXT, fmtDur, pointState, type DashData, type Ref } from './data';
 
 export interface PanelProps { d: DashData; open: (ref: Ref) => void }
@@ -196,11 +196,12 @@ function RobotMap({ d, open }: PanelProps) {
               </button>
             );
           })}
-          {/* 열린 사건: 화재 위치. 누르면 사건 상세 */}
+          {/* 열린 사건: 화재(빨강) · 열원 확인(주황) 위치. 누르면 사건 상세 */}
           {d.incidents.filter(i => !!map?.trim() && i.map === map).map((i) => (
-            <button key={`inc${i.incidentId}`} className="dz-fire" style={{ left: geo.toPx(i.x), top: geo.toPy(i.y) }}
-              title={`사건 #${i.incidentId} · ${INCIDENT_STATE[i.state]?.[0] ?? i.state}`} onClick={() => open({ kind: 'incident', id: i.incidentId })}>
-              <Icon name="flame.fill" size={20} /><span>사건 #{i.incidentId}</span>
+            <button key={`inc${i.incidentId}`} className={`dz-fire ${i.type === 'HEAT' ? 'heat' : ''}`} style={{ left: geo.toPx(i.x), top: geo.toPy(i.y) }}
+              title={`${INCIDENT_TYPE[i.type] ?? '화재 감지'} 사건 #${i.incidentId} · ${INCIDENT_STATE[i.state]?.[0] ?? i.state}`}
+              onClick={() => open({ kind: 'incident', id: i.incidentId })}>
+              <Icon name="flame.fill" size={20} /><span>{i.type === 'HEAT' ? '열원 확인' : '화재'} #{i.incidentId}</span>
             </button>
           ))}
         </div>
@@ -300,21 +301,22 @@ function Queue({ d, open }: PanelProps) {
   );
 }
 
-// ------------------------------------------------------------------ 사건(화재 대응)
+// ------------------------------------------------------------------ 사건(화재 대응 · 열원 확인)
 const INC_TONE: Record<string, string> = { blue: 'blue', red: 'red', orange: 'orange', purple: 'purple', green: 'green', gray: 'gray' };
 function Incidents({ d, open }: PanelProps) {
-  if (!d.incidents.length) return <Empty><Icon name="checkmark.circle.fill" size={28} className="ok-ink" /><br />진행 중인 화재 사건이 없습니다</Empty>;
+  if (!d.incidents.length) return <Empty><Icon name="checkmark.circle.fill" size={28} className="ok-ink" /><br />진행 중인 사건이 없습니다</Empty>;
   return (
     <div className="dz-list scroll">
       {d.incidents.map((i) => {
         const [label, tone] = INCIDENT_STATE[i.state] ?? [i.state, 'gray'];
         const wait = i.state === 'AWAITING_APPROVAL';
         return (
-          <button key={i.incidentId} className={`dz-item alert ${wait || i.state === 'FAILED' || i.state === 'DETECTED' ? 'red' : 'orange'}`}
+          <button key={i.incidentId} className={`dz-item alert ${i.type !== 'HEAT' && (wait || i.state === 'FAILED' || i.state === 'DETECTED') ? 'red' : 'orange'}`}
             onClick={() => open({ kind: 'incident', id: i.incidentId })}>
             <Icon name="flame.fill" size={22} />
             <span className="grow">
-              <b>사건 #{i.incidentId}</b> <span className="dim">({i.x.toFixed(1)}, {i.y.toFixed(1)}) · {LAUNCH_MODE[i.launchMode]}</span>
+              {/* 열원 확인(과열을 보고 그 앞에서 확인, 투척 없음)은 화재와 구분해 주황으로 */}
+              <b>{INCIDENT_TYPE[i.type] ?? '화재 감지'} #{i.incidentId}</b> <span className="dim">({i.x.toFixed(1)}, {i.y.toFixed(1)}){i.type === 'HEAT' ? '' : ` · ${LAUNCH_MODE[i.launchMode]}`}</span>
               <span className="line dim">{i.recheck?.grade ? `재판독 ${checkText(i.recheck)}` : i.closeReason ?? `감지 ${ago(i.createdAt)}`}</span>
             </span>
             <Pill tone={INC_TONE[tone] ?? 'gray'}>{label}</Pill>
@@ -382,6 +384,7 @@ export const PANELS: Record<string, PanelDef> = {
   events: { title: '최근 이벤트', icon: 'list.bullet', Body: Events },
   queue: { title: '진행 · 대기 작업', icon: 'checklist', Body: Queue, extra: (d) => <span className="dim">진행 {d.activeTasks.length} · 대기 {d.backlog?.total ?? 0}</span> },
   points: { title: '점검 지점 현황', icon: 'mappin.and.ellipse', Body: Points },
-  incidents: { title: '화재 사건', icon: 'flame.fill', Body: Incidents, extra: (d) => (d.incidents.length ? <Pill tone="red">{d.incidents.length}</Pill> : <span className="dim">없음</span>) },
+  incidents: { title: '사건 (화재 · 열원 확인)', icon: 'flame.fill', Body: Incidents,
+    extra: (d) => (d.incidents.length ? <Pill tone={d.incidents.some((i) => i.type !== 'HEAT') ? 'red' : 'orange'}>{d.incidents.length}</Pill> : <span className="dim">없음</span>) },
   schedules: { title: '예정된 점검', icon: 'calendar.badge.clock', Body: Schedules },
 };

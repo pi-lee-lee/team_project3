@@ -11,7 +11,7 @@
     python3 scripts/demo.py heat-check      # 순찰 중 과열 발견 → 그 앞에서 확인 → 경고 → 순찰 이어 감 → 정상이면 경고 해제
     python3 scripts/demo.py rules-abnormal  # 소방 관제 · 이상 발생
     python3 scripts/demo.py rules-restore   # 소방 관제 · 복구
-    python3 scripts/demo.py rules-gauge     # 소방 관제 · 압력계 단계(정상 → 주의 → 위험 → 정상, P4 만)
+    python3 scripts/demo.py rules-gauge     # 소방 관제 · 압력계 단계(정상 → 주의 → 위험 → 정상, P3 만)
     python3 scripts/demo.py reset           # 초기화
     python3 scripts/demo.py all             # 소방 관제(이상 → 복구) → 화재(오탐 → 자동 투척) → 열원 확인을 이어서
     python3 scripts/demo.py stop            # 실행 중인 시나리오 중지

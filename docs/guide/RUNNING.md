@@ -86,9 +86,11 @@ scripts/                   E2E 시험
 | 지점 | 위치 | 가는 길 |
 | --- | --- | --- |
 | P1 소화기 앞 | 생산동 서쪽 벽(소화기 사진 판) | 사무실 → C1 → 생산동 문 |
-| P2 소화기 빈 자리 | 랙 1 남쪽 면(받침만 있는 사진 판, 비교용) | P1 바로 옆 |
-| P3 비상구 앞 | C2 복도 끝 | C1 → 꺾임 → 좁은 C2 (또는 생산동 동쪽 문으로 C2 중간 진입) |
-| P4 분전반 앞 | 전기실 서쪽 벽 | 사무실 북쪽 문(폭 1.0m) |
+| P2 비상구 앞 | C2 복도 끝 | C1 → 꺾임 → 좁은 C2 (또는 생산동 동쪽 문으로 C2 중간 진입) |
+| P3 분전반 앞 | 전기실 서쪽 벽(압력계 사진 판) | 사무실 북쪽 문(폭 1.0m) |
+
+예전에는 소화기 지점이 두 곳(P1 소화기 있음 · P2 받침만 있는 비교용)이었으나 P1 하나로 합치고 번호를 당겼다(옛 P3 비상구 → P2, 옛 P4 분전반 → P3, DB 마이그레이션 V12. 옛 P2 는 `OLD-P2` 로 이름을 바꿔 꺼 두었다).
+시뮬레이션의 P1 소화기 사진은 **무작위**다: 로봇이 P1 로 갈 때마다 sim 의 `sim_control.py` 가 '있음'(70%) · '없음'(30%) 가운데 하나로 바꾼다. 그래서 순찰할 때마다 정상 · 경고가 섞여 나온다. `target.sh extinguisher restore|remove|reset` 으로 정해 두면 무작위가 꺼지고, `target.sh extinguisher random` 으로 다시 켠다(시험 · 시연은 정해 두고 돌린 뒤 무작위로 되돌린다).
 
 실제 현장과 같은 순서로 지도를 만든다 (SLAM → 저장 → AMCL 위치 추정 + Nav2):
 
@@ -127,8 +129,8 @@ docker compose exec sim bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; python3
 | 시험 | Regulated Pure Pursuit(이전) | MPPI |
 | --- | --- | --- |
 | 직선 3m | 60~77% / 16~20초 | 84~90% / 15~17초 |
-| 굽은 길 8m (C1 ↔ P3) | 50~52% / 48~49초 | 89~93% / 38~39초 |
-| 점검 지점 순회 (P1 → P4 → P3 → P1 → 충전 위치) | 재지 않음 | 69~95%, 모두 도착 (P4 가는 0.9m 문에서 69%) |
+| 굽은 길 8m (C1 ↔ P2) | 50~52% / 48~49초 | 89~93% / 38~39초 |
+| 점검 지점 순회 (P1 → P3 → P2 → P1 → 충전 위치) | 재지 않음 | 69~95%, 모두 도착 (P3 가는 0.9m 문에서 69%) |
 | 폭 0.7m 틈 | 36~41% / 20초 | 80~90% / 16~17초 |
 | 폭 0.6m 틈 | 36~38% / 21초 | **멈칫(51초) 또는 실패** |
 | 달리는 중 1.6m 앞에 놓인 팔레트(남는 폭 0.65m) | 28% / 23초 | 46% / 30초 |
@@ -152,9 +154,9 @@ docker compose exec sim bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; python3
 - **한 번만 계획**: 행동 트리 `config/navigate_fixed_plan.xml`. 다시 계획하는 때는 목표가 바뀌었을 때, 경로가 막혔을 때,
   제어기 실패 · 복구 동작 뒤뿐이다(기본 트리는 1초마다 다시 계획해 주행 중 경로가 흔들렸다).
 - **계획 경로 측정**: `docker compose exec sim bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; python3 /sim/tools/plan_probe.py'`
-  — 로봇을 움직이지 않고 충전 위치 · P1~P4 사이 경로의 길이 · 꺾임 · 벽 여유를 낸다.
+  — 로봇을 움직이지 않고 충전 위치 · P1~P3 사이 경로의 길이 · 꺾임 · 벽 여유를 낸다.
 - **지역 비용 지도 0.025m**: 폭 0.6m 틈(문 바로 아래 골목을 반쯤 막은 `aisle60`)에서 0.05m 일 때는 15~31초 멈칫하거나 실패했고,
-  0.025m 에서는 막지 않았을 때와 같은 시간에 지났다(P4 → P1 30~32초, P1 → P4 25~26초. 최근 12회 모두 틈으로 통과).
+  0.025m 에서는 막지 않았을 때와 같은 시간에 지났다(P3 → P1 30~32초, P1 → P3 25~26초. 최근 12회 모두 틈으로 통과).
 - **로봇 측 목표 브리지가 계획을 돕는 세 가지**(`ros/robot/src/nav2_goal_bridge.py`, 전역 비용 지도의 `virtual_layer`):
   - 장애물의 몸통 채우기 — 라이다는 새 장애물의 앞면만 선으로 본다. 보인 면 뒤 0.3m 를 막힌 것으로 찍는다(옆의 틈은 그대로).
   - 물러나 자세 잡기 — 같은 자리에서 제어기가 3번 실패하거나, 목표가 실패했는데 장애물이 0.4m 안에 있으면
@@ -165,7 +167,7 @@ docker compose exec sim bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; python3
 - 한계: 로봇을 반지름 0.22m 원으로 본다. 틈이 0.5m 이하면 계획이 막힌 것으로 보고 돌아간다.
   두 번 막힌 자리 막기는 아직 작동한 적이 없다.
 - **반복 시험**: `docker compose exec sim bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash; python3 /sim/tools/nav_soak.py --rounds 3'`
-  — 골목(P4 ↔ P1: 없음 · 폭 0.7 · 0.6 · 0.5m 틈 · 완전 막힘)과 생산동(P1 ↔ P3: 팔레트 · 문 막힘 · 진입 불가)을 장애물이
+  — 골목(P3 ↔ P1: 없음 · 폭 0.7 · 0.6 · 0.5m 틈 · 완전 막힘)과 생산동(P1 ↔ P2: 팔레트 · 문 막힘 · 진입 불가)을 장애물이
   서는 시점(출발 전 · 1.2m 앞 · 0.6m 앞)별로 달려, 맞는 결과(직행 · 우회 · 길 없음)인지와 정지 시간을 낸다(`--sets`, `--only`).
   한 회 42번 주행에 한 시간 남짓. 최근 연속 3회(126번)에서 틀린 결과 0, 물러나기는 뒤 2회(84번)에서 6번 작동했다.
 
@@ -185,17 +187,17 @@ Nav2·AMCL 설정은 `ros/sim/src/config/nav2_params.yaml`(TurtleBot3 기본값�
 - **주행**: 구역은 계획 맵(전역 비용 지도)과 제어 맵(지역 비용 지도)에 막힌 칸으로 들어간다. 달리는 도중에 가던 길 위에 설정하면
   1 ~ 2초 안에 다시 계획해 돌아간다. 길이 그 구역뿐이면 그 지점은 "진입 불가"로 끝난다.
 - **제한**: 한 변이 0.2m 이상이어야 하고, 로봇이 서 있는 자리(둘레 0.35m 포함)는 덮을 수 없다(덮으면 그 자리에서 계획이 거부돼 갇힌다).
-- **시험**: `python3 scripts/e2e_test.py --only-zones` — 권한(2 매니저는 403) · 미리 설정(P4 → P1 이 랙 위로 돌아감) · 로봇 위 설정 거부 ·
+- **시험**: `python3 scripts/e2e_test.py --only-zones` — 권한(2 매니저는 403) · 미리 설정(P3 → P1 이 랙 위로 돌아감) · 로봇 위 설정 거부 ·
   삭제 뒤 직행 · 달리는 도중 설정. 주행 내내 로봇 위치가 구역 안에 든 적이 없는지도 본다(34개 확인).
 
 ### 장애물 시험
 
 ```bash
-docker compose exec sim /sim/tools/obstacle.sh place pallet    # 생산동 가운데 팔레트(P1 → P3 경로 위): 옆으로 비켜 지나감
+docker compose exec sim /sim/tools/obstacle.sh place pallet    # 생산동 가운데 팔레트(P1 → P2 경로 위): 옆으로 비켜 지나감
 docker compose exec sim /sim/tools/obstacle.sh place door      # 생산동 → C2 문 막힘: C1 · C2 로 돌아감
-docker compose exec sim /sim/tools/obstacle.sh place block     # C2 위쪽 막힘: P3 진입 불가
-docker compose exec sim /sim/tools/obstacle.sh place exit      # 비상구 앞 낮은 상자: P3 점검이면 다가가 촬영 · 비상구 앞 통로 막힘 경고
-docker compose exec sim /sim/tools/obstacle.sh place aisle     # 전기실 문 바로 아래 골목 막힘(P4 ↔ P1 경로 위): 랙 1 위로 돌아 나옴
+docker compose exec sim /sim/tools/obstacle.sh place block     # C2 위쪽 막힘: P2 진입 불가
+docker compose exec sim /sim/tools/obstacle.sh place exit      # 비상구 앞 낮은 상자: P2 점검이면 다가가 촬영 · 비상구 앞 통로 막힘 경고
+docker compose exec sim /sim/tools/obstacle.sh place aisle     # 전기실 문 바로 아래 골목 막힘(P3 ↔ P1 경로 위): 랙 1 위로 돌아 나옴
 docker compose exec sim /sim/tools/obstacle.sh place aisle60   # 같은 자리를 반쯤 막아 폭 0.6m 틈만 남김(aisle50 은 0.5m)
 docker compose exec sim /sim/tools/obstacle.sh place detour    # C1 복도 팔레트 / reroute: C2 아래쪽 막힘 (C1 · C2 를 따라갈 때만 경로 위)
 docker compose exec sim /sim/tools/obstacle.sh clear           # 모두 치우기
@@ -206,12 +208,12 @@ docker compose exec sim /sim/tools/obstacle.sh clear           # 모두 치우�
 
 | | 구간 | 장애물 | 기대 |
 | --- | --- | --- | --- |
-| 9-1 | P1 → P3 | `pallet` | 제어기가 비켜 지나감 |
-| 9-2 | P1 → P3 | `door` | 다시 계획해 C1 · C2 로 돌아감 |
-| 9-3 | → P3, P4 | `exit`(출발 전, 비상구 앞 낮은 상자) | 비상구 앞 구역이라 복구 · 우회 없이 1m 앞까지 다가가 목적지 쪽 사진 → P3 진입 불가(`BLOCKED_NO_PATH`, "비상구 앞 통로가 막힘"), 경고 탭에 `EXIT_BLOCKED`(WARNING). P4 는 촬영 |
-| 9-4 | P4 → P1 | `aisle` | 다시 계획해 랙 위로 돌아 나옴 |
-| 9-5 | P4 → P1 | `aisle60` | 틈으로 지남 |
-| 9-6 | P1 → P4 | 9-5 의 장애물을 그대로 둠 | 틈으로 지남 |
+| 9-1 | P1 → P2 | `pallet` | 제어기가 비켜 지나감 |
+| 9-2 | P1 → P2 | `door` | 다시 계획해 C1 · C2 로 돌아감 |
+| 9-3 | → P2, P3 | `exit`(출발 전, 비상구 앞 낮은 상자) | 비상구 앞 구역이라 복구 · 우회 없이 1m 앞까지 다가가 목적지 쪽 사진 → P2 진입 불가(`BLOCKED_NO_PATH`, "비상구 앞 통로가 막힘"), 경고 탭에 `EXIT_BLOCKED`(WARNING). P3 는 촬영 |
+| 9-4 | P3 → P1 | `aisle` | 다시 계획해 랙 위로 돌아 나옴 |
+| 9-5 | P3 → P1 | `aisle60` | 틈으로 지남 |
+| 9-6 | P1 → P3 | 9-5 의 장애물을 그대로 둠 | 틈으로 지남 |
 
 
 장애물 처리는 로봇 측 Nav2 가 한다(일시 장애물 대기, 우회 경로 재계획, 복구 동작). Nav2 가 실패하면 목표 브리지(`ros/robot/src/nav2_goal_bridge.py`)가 현재 위치에서 경로를 다시 계산해 원인을 나눈다.
@@ -374,12 +376,12 @@ ros2 launch nav2_bringup rviz_launch.py
 | `heat-check` 열원 확인 | 전기실 문 옆 벽 사진을 과열로 바꾸고 순찰 → 지나가며 발견 · 순찰 멈춤 → 그 앞에서 몇 초 확인 → 사진과 함께 경고(투척 없음) → 순찰 이어 감 → 사진을 정상으로 되돌리고 다시 순찰하면 경고 자동 해제 |
 | `rules-abnormal` 소방 관제 · 이상 | 소화기 치움 · 비상구 앞 상자(표시등 빨강 함께) · 압력계 위험(빨강) 사진 → 세 지점 점검 → 경고 3(소화기 없음 · 비상구 앞 통로 막힘 · 압력계 위험), 비상 없음 |
 | `rules-restore` 소방 관제 · 복구 | 상자 치움 · 대상 원위치 → 다시 점검 → 경고 자동 해제 |
-| `rules-gauge` 소방 관제 · 압력계 단계 | P4 압력계를 정상 → 주의(노랑) → 위험(빨강) → 정상 사진으로 바꿔 가며 P4 만 네 번 점검(경고 한 건이 열렸다가 스스로 풀림) |
+| `rules-gauge` 소방 관제 · 압력계 단계 | P3 압력계를 정상 → 주의(노랑) → 위험(빨강) → 정상 사진으로 바꿔 가며 P3 만 네 번 점검(경고 한 건이 열렸다가 스스로 풀림) |
 | `reset` 초기화 | 열화상 사진을 모두 꺼짐(정상)으로 · 비상구 앞 상자 치움 · 대상 원위치 · 열린 사건 닫기 · 열원 경고 풀기 · 투척 모드를 사람 승인으로 |
 
 - 비상 팝업과 투척 승인 팝업은 **사용자 화면(user1)이나 대시보드(dash1)** 를 다른 창에 띄워 두고 본다(관리자 화면에는 뜨지 않는다).
 - 지점에 켜진 규칙이 없으면 시연용 규칙("[시연] …")을 스스로 만든다. 이미 규칙이 있으면 그것을 쓴다. 시험(`e2e_scenarios.py`)이 만든 "[e2e] …" 규칙은 시연 동안 꺼 두고, 시험은 거꾸로 돌 때 "[시연] …" 등 다른 규칙을 잠시 끈다 — 같은 사진을 두 규칙이 판단해 경고가 두 번 뜨지 않게.
-- **비상은 화재뿐이다.** 규칙 판독(소화기 · 표시등 · 압력계)은 경고까지만 낸다. 등급 기준에 비상을 넣어도 서버가 경고로 낮춘다. 비상구(P3) 이상은 표시등이 아니라 비상구 앞 상자로 막힌 것("비상구 앞 통로 막힘" 경고)으로 판단한다.
+- **비상은 화재뿐이다.** 규칙 판독(소화기 · 표시등 · 압력계)은 경고까지만 낸다. 등급 기준에 비상을 넣어도 서버가 경고로 낮춘다. 비상구(P2) 이상은 표시등이 아니라 비상구 앞 상자로 막힌 것("비상구 앞 통로 막힘" 경고)으로 판단한다.
 - 한 번에 하나만 실행된다. 시뮬레이션 전용이다: 웹 서버는 sim 컨테이너의 도구를 직접 실행할 수 없어서, sim 의 `sim_control.py` 노드가 토픽(`/sim/command`)으로 명령을 받아 `fire.sh` · `target.sh` 를 대신 실행한다(실제 로봇에는 이 노드가 없다).
 
 아래는 같은 일을 손으로 하는 방법이다.
@@ -391,11 +393,10 @@ ros2 launch nav2_bringup rviz_launch.py
    | 지점 | 대상 | 판독기 | 기대 영역(사진 비율) | 등급 기준 예 |
    | --- | --- | --- | --- | --- |
    | P1 | 소화기 사진 판(인식 모델 `fire_v1`) | OBJECT `detector: model` | 사진 전체 | IN_REGION 정상 · MISSING 경고 |
-   | P2 | 받침만 있는 사진 판(비교용) | OBJECT `detector: model` | 사진 전체 | 늘 MISSING → 경고 |
-   | P3 | 표시등(초록 상자 위) | LAMP | 0, 0, 1, 0.33 | green 정상 · yellow · red · off 경고 |
-   | P4 | 압력계 사진 판(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0 MPa) | GAUGE `style: zone` | 사진 전체 | 0.6 미만 정상 · 0.6 이상 경고(비상 없음 — 비상은 화재만) |
+   | P2 | 표시등(초록 상자 위) | LAMP | 0, 0, 1, 0.33 | green 정상 · yellow · red · off 경고 |
+   | P3 | 압력계 사진 판(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0 MPa) | GAUGE `style: zone` | 사진 전체 | 0.6 미만 정상 · 0.6 이상 경고(비상 없음 — 비상은 화재만) |
 
-2. 대상을 바꾼다: `docker compose exec sim /sim/tools/target.sh gauge normal|warning|danger` · `lamp red` · `extinguisher remove` (되돌리기 `reset`). 압력계 사진은 `ros/sim/src/worlds/demo_images.py` 가 만든다(정상 0.35 · 주의 0.70 · 위험 0.90 MPa).
+2. 대상을 바꾼다: `docker compose exec sim /sim/tools/target.sh gauge normal|warning|danger` · `lamp red` · `extinguisher remove` (되돌리기 `reset`, 소화기를 다시 무작위로 `extinguisher random`). 압력계 사진은 `ros/sim/src/worlds/demo_images.py` 가 만든다(정상 0.35 · 주의 0.70 · 위험 0.90 MPa).
 3. user1 로 점검을 실행한다. 사진이 분석되면 관측 상세에 규칙별 등급이 나오고(압력계는 "읽은 값 0.70 MPa · 주의 구간(노랑)"처럼), 경고·비상이면 "경고" 메뉴와 대시보드에 뜬다.
 4. 대상을 되돌리고 다시 점검하면 경고가 스스로 풀린다.
 
@@ -407,8 +408,8 @@ ros2 launch nav2_bringup rviz_launch.py
 
 | 자리 | 곳 | 보이는 때 |
 | --- | --- | --- |
-| `c2_east` | C2 복도 동쪽 벽(생산동 → C2 문 바로 맞은편) | P1 · P2 → P3 로 문을 향해 가며 정면 |
-| `elec_door` | 전기실 벽 생산동 쪽(전기실 문 바로 아래) | P3 → P4 로 가며, 충전 위치 → P1 로 가며 |
+| `c2_east` | C2 복도 동쪽 벽(생산동 → C2 문 바로 맞은편) | P1 → P2 로 문을 향해 가며 정면 |
+| `elec_door` | 전기실 벽 생산동 쪽(전기실 문 바로 아래) | P2 → P3 로 가며, 충전 위치 → P1 로 가며 |
 
 ```bash
 docker compose exec sim /sim/tools/fire.sh set c2_east emergency   # 화재 (warning = 과열, normal = 꺼짐)
@@ -417,7 +418,7 @@ docker compose exec sim /sim/tools/fire.sh detect c2_east            # 가짜 �
 ```
 
 1. 투척 모드를 고른다: sup1 로 "사건" 화면 위의 세그먼트(사람 승인 / 자동 투척), 또는 admin "설정".
-2. 사진을 화재로 바꾸고 user1 로 점검(순찰)을 실행한다(예: P1 → P3 → P4). 점검하는 동안 서버가 1.5초마다 로봇 카메라 사진을 열화상 판독한다(설정 `detect.thermal`: 무지개 색표 · 15~300°C · 80°C 이상이 뜨거운 곳 · 그 넓이 0.2% 이상 경고, 3% 이상 비상). 판이 사진 가로의 12%(`patrol.watch_min_width`)보다 작으면 그 사진은 판단하지 않고, 같은 등급이 연속 2번(`patrol.watch_confirm`) 나와야 감지로 본다. 판의 방향과 로봇 위치로 지도에서 그 방향의 벽을 찾아 열원 자리로 잡는다.
+2. 사진을 화재로 바꾸고 user1 로 점검(순찰)을 실행한다(예: P1 → P2 → P3). 점검하는 동안 서버가 1.5초마다 로봇 카메라 사진을 열화상 판독한다(설정 `detect.thermal`: 무지개 색표 · 15~300°C · 80°C 이상이 뜨거운 곳 · 그 넓이 0.2% 이상 경고, 3% 이상 비상). 판이 사진 가로의 8%(`patrol.watch_min_width`)보다 작으면 그 사진은 판단하지 않고, 같은 등급이 연속 2번(`patrol.watch_confirm`) 나와야 감지로 본다. 판의 방향과 로봇 위치로 지도에서 그 방향의 벽을 찾아 열원 자리로 잡는다.
 3. 화재(비상)면 하던 점검을 멈추고(취소) 사건을 만들어 투척 위치(사거리 1m, 판을 정면으로 보는 자리)로 간다. 도착하면 자기 카메라로 다시 판독한다.
    - 사람 승인 모드: 로봇이 도착하면 **투척 승인 팝업**이 뜬다(사용자 영역의 모든 화면과 대시보드, 비상 팝업보다 위). 로봇의 실시간 카메라와 재판독 결과를 보고 **투척 승인**을 누르면 쏜다. 대시보드 전용 계정(dash1)도 승인할 수 있다(조회 전용의 유일한 예외). "사건" 상세에서도 승인할 수 있다.
    - 자동 투척 모드: 재판독이 비상이고 조준 범위 안이면 바로 쏜다. 아니면 승인 대기로 넘어간다.

@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
@@ -63,16 +64,16 @@ public class DemoService {
         SCENARIOS.put("rules-restore", new String[]{"소방 관제 · 복구",
                 "상자를 치우고 대상을 원위치한 뒤 다시 점검한다. 경고가 스스로 풀린다.", "소방 관제"});
         SCENARIOS.put("rules-gauge", new String[]{"소방 관제 · 압력계 단계",
-                "분전반(P4) 압력계를 정상 → 주의(노랑) → 위험(빨강) → 정상 사진으로 바꿔 가며 P4 만 네 번 점검한다. "
+                "분전반(P3) 압력계를 정상 → 주의(노랑) → 위험(빨강) → 정상 사진으로 바꿔 가며 P3 만 네 번 점검한다. "
                         + "주의 · 위험은 경고 한 건(내용만 '주의 구간' → '위험 구간'으로 바뀜), 정상으로 돌아오면 스스로 풀린다. "
-                        + "지난 과정은 P4 지점 이력에 회차마다 남는다.", "소방 관제"});
+                        + "지난 과정은 P3 지점 이력에 회차마다 남는다.", "소방 관제"});
         SCENARIOS.put("reset", new String[]{"초기화",
-                "열화상 사진을 모두 정상(꺼짐)으로, 비상구 앞 상자를 치우고 대상을 원위치하며, 열린 사건을 닫고 열원 경고를 풀고 투척 모드를 사람 승인으로 되돌린다.", "정리"});
+                "열화상 사진을 모두 정상(꺼짐)으로, 비상구 앞 상자를 치우고 대상을 원위치하며(소화기 사진은 순찰마다 무작위로), 열린 사건을 닫고 열원 경고를 풀고 투척 모드를 사람 승인으로 되돌린다.", "정리"});
     }
 
     /** 시연용 규칙(이름이 이 머리로 시작). 같은 이름의 규칙이 있으면 이 정의로 고치고, 없으면 지점에 켜진 규칙이 없을 때만
      *  만든다(관리자가 만든 규칙은 건드리지 않는다). 시험이 만든 '[e2e] …' 규칙은 시연 동안 꺼 둔다. 값은 scripts/e2e_scenarios.py 와 같다.
-     *  P1 · P2 = 소화기 사진 판(인식 모델 fire_v1). P2 는 늘 받침만 있는 비교용이라 시연 점검(DEMO_POINTS)에는 넣지 않는다. */
+     *  P1 = 소화기 사진 판(인식 모델 fire_v1). */
     private static final String RULE_TAG = "[시연]";
     private static final Map<String, String> DEMO_RULES = Map.of(
             "P1", """
@@ -83,20 +84,13 @@ public class DemoService {
                      "grading": {"type": "map", "default": "UNKNOWN",
                                  "map": {"IN_REGION": "NORMAL", "OUT_OF_REGION": "WARNING", "MISSING": "WARNING"}}}""",
             "P2", """
-                    {"name": "[시연] 소화기 비치", "kind": "OBJECT", "enabled": true,
-                     "params": {"label": "fire_extinguisher", "expect": "PRESENT", "detector": "model",
-                                "model": "fire_v1", "className": "fire_extinguisher"},
-                     "regions": {},
-                     "grading": {"type": "map", "default": "UNKNOWN",
-                                 "map": {"IN_REGION": "NORMAL", "OUT_OF_REGION": "WARNING", "MISSING": "WARNING"}}}""",
-            "P3", """
                     {"name": "[시연] 상태 표시등", "kind": "LAMP", "enabled": true, "params": {},
                      "regions": {"INSPECTOR": [0.0, 0.0, 1.0, 0.33]},
                      "grading": {"type": "map", "default": "UNKNOWN",
                                  "map": {"green": "NORMAL", "yellow": "WARNING", "red": "WARNING", "off": "WARNING"}}}""",
-            // P4 = 시연 압력계 사진(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0). 색 띠로 계기판을 찾는다(style zone).
+            // P3 = 시연 압력계 사진(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0). 색 띠로 계기판을 찾는다(style zone).
             // 비상은 화재만이라 노랑 · 빨강 모두 경고(판독 이유에 '주의 구간' · '위험 구간'이 붙는다)
-            "P4", """
+            "P3", """
                     {"name": "[시연] 압력계", "kind": "GAUGE", "enabled": true,
                      "params": {"style": "zone", "minAngle": 225, "maxAngle": -45, "minValue": 0, "maxValue": 1, "unit": "MPa"},
                      "regions": {},
@@ -281,6 +275,13 @@ public class DemoService {
                 say(r, "ok", "가 보니 열원이 없어 쏘지 않고 오탐으로 닫았습니다");
             }
             case "heat-check" -> {
+                // 앞서 남은 열원 경고가 열려 있으면 '이미 확인한 열원'이라 들르지 않는다 — 시연은 깨끗한 상태에서 시작
+                int left = jdbc.sql("""
+                        UPDATE alert SET state = 'RESOLVED', resolved_by = ?, resolved_at = now(), updated_at = now(), comment = '시연 시작 전 정리'
+                        WHERE map = 'sim' AND type = 'HEAT_WARNING' AND state <> 'RESOLVED'""").param(u.login()).update();
+                if (left > 0) {
+                    say(r, "info", "남아 있던 열원 경고 " + left + "건 풂(시연 시작 전 정리)");
+                }
                 mode(r, "APPROVAL", u);
                 sim(r, robotId, "fire", "set", HEAT_SPOT, "warning");
                 say(r, "step", "전기실 문 옆 벽의 열화상 사진을 과열로 바꿈");
@@ -292,8 +293,8 @@ public class DemoService {
                 say(r, "ok", "열원 앞에서 확인했습니다: " + incidents.detail(id).get("closeReason"));
                 waitResumed(r, id);
                 sim(r, robotId, "fire", "set", HEAT_SPOT, "normal");
-                say(r, "step", "열화상 사진을 정상으로 되돌리고 다시 순찰(P3 → P4 로 그 앞을 지나간다)");
-                long again = inspect(r, robotId, u, "시연: 순찰(열원 정상 확인)", List.of("P3", "P4"));
+                say(r, "step", "열화상 사진을 정상으로 되돌리고 다시 순찰(P2 → P3 로 그 앞을 지나간다)");
+                long again = inspect(r, robotId, u, "시연: 순찰(열원 정상 확인)", List.of("P2", "P3"));
                 waitTask(r, again, 900, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
                 long open = jdbc.sql("SELECT count(*) FROM alert WHERE map = 'sim' AND type = 'HEAT_WARNING' AND state <> 'RESOLVED'").query(Long.class).single();
                 say(r, open == 0 ? "ok" : "warn", open == 0 ? "다음 순찰에서 정상으로 보여 열원 경고가 풀렸습니다" : "열원 경고가 아직 열려 있습니다(" + open + "건)");
@@ -308,7 +309,7 @@ public class DemoService {
                 waitTask(r, task, 1200, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
                 reportGrades(r, task);
                 long exit = jdbc.sql("SELECT count(*) FROM alert WHERE map = 'sim' AND type = 'EXIT_BLOCKED' AND state <> 'RESOLVED'").query(Long.class).single();
-                say(r, exit > 0 ? "warn" : "error", exit > 0 ? "P3 · 비상구 앞 통로 막힘 → 경고" : "비상구 앞 통로 막힘 경고가 열리지 않았습니다");
+                say(r, exit > 0 ? "warn" : "error", exit > 0 ? "P2 · 비상구 앞 통로 막힘 → 경고" : "비상구 앞 통로 막힘 경고가 열리지 않았습니다");
             }
             case "rules-gauge" -> {
                 ensureRules(r);
@@ -316,7 +317,7 @@ public class DemoService {
                 for (String[] st : steps) {
                     sim(r, robotId, "target", "gauge", st[0]);
                     say(r, "step", "압력계를 " + st[1] + " 사진으로 바꿈");
-                    long task = inspect(r, robotId, u, "시연: 압력계 " + st[1], List.of("P4"));
+                    long task = inspect(r, robotId, u, "시연: 압력계 " + st[1], List.of("P3"));
                     waitTask(r, task, 600, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
                     reportGrades(r, task);
                 }
@@ -328,6 +329,7 @@ public class DemoService {
                 long task = inspect(r, robotId, u, "시연: 소방 관제(복구)");
                 waitTask(r, task, 1200, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
                 reportGrades(r, task);
+                sim(r, robotId, "target", "extinguisher", "random");   // 평소 상태로: 소화기 사진은 순찰마다 무작위
             }
             case "reset" -> {
                 for (var i : incidents.list(true, 50, "sim")) {
@@ -345,6 +347,7 @@ public class DemoService {
                 sim(r, robotId, "fire", "reset");
                 sim(r, robotId, "obstacle", "clear");
                 sim(r, robotId, "target", "reset");
+                sim(r, robotId, "target", "extinguisher", "random");   // 소화기 사진은 순찰마다 무작위(대개 있음)
                 mode(r, "APPROVAL", u);
             }
             default -> throw new Abort("없는 시나리오");
@@ -492,8 +495,8 @@ public class DemoService {
             "AWAITING_APPROVAL", "투척 승인 대기", "LAUNCHING", "투척 중", "MONITORING", "투척함 · 현장 감시",
             "LAUNCHED", "투척함 · 확인 필요", "RESOLVED", "해결", "DISMISSED", "오탐으로 닫음", "FAILED", "대응 실패");
 
-    /** 시연 점검 지점: 소화기(P1) · 표시등(P3) · 계기판(P4). */
-    private static final List<String> DEMO_POINTS = List.of("P1", "P3", "P4");
+    /** 시연 점검 지점: 소화기(P1) · 표시등(P2) · 계기판(P3). */
+    private static final List<String> DEMO_POINTS = List.of("P1", "P2", "P3");
 
     /** 시연 지점 점검을 시작한다(실행한 관리자 이름으로). */
     private long inspect(Run r, long robotId, CurrentUser u, String note) {
@@ -539,6 +542,44 @@ public class DemoService {
             Thread.sleep(3000);
         }
         throw new Abort("시간 안에 끝나지 않았습니다(작업 #" + taskId + ")");
+    }
+
+    /**
+     * 서버가 켜질 때: 시뮬레이션 지도(map 'sim')의 시연 지점(P1 · P2 · P3)에 켜진 규칙이 하나도 없고 시연 규칙도 없으면 시연 규칙을 만들어 둔다.
+     * 새로 설치한 DB 에서 시연 단추를 누르기 전에도 점검 사진에 판정이 나오게 한다. 관리자가 만든 규칙이 있거나
+     * 시연 규칙을 일부러 꺼 두었으면 건드리지 않는다. 판독기 목록(analysis-service)이 아직 안 뜨면 1분 뒤 다시 한다.
+     */
+    private volatile boolean seeded;
+
+    @Scheduled(initialDelay = 20_000, fixedDelay = 60_000)
+    public void seedRules() {
+        if (seeded) {
+            return;
+        }
+        try {
+            for (var p : store.points(false)) {
+                if (!"sim".equals(p.get("map"))) {
+                    continue;                    // 시연 규칙은 시뮬레이션 지도의 지점에만(실기 지점은 실물 대상에 맞춰 따로 만든다)
+                }
+                String code = String.valueOf(p.get("code"));
+                String json = DEMO_RULES.get(code);
+                if (json == null) {
+                    continue;
+                }
+                long pid = ((Number) p.get("point_id")).longValue();
+                var def = om.readTree(json);
+                var existing = rules.rulesOfPoint(pid, false);
+                boolean anyOn = existing.stream().anyMatch(x -> Boolean.TRUE.equals(x.get("enabled")));
+                boolean demo = existing.stream().anyMatch(x -> def.path("name").asText().equals(x.get("name")));
+                if (!anyOn && !demo) {
+                    rules.create(pid, def);
+                    log.info("{} 에 시연 규칙 '{}' 을 만들어 둠(켜진 규칙이 없었음)", code, def.path("name").asText());
+                }
+            }
+            seeded = true;
+        } catch (Exception e) {
+            log.info("시연 규칙 준비를 1분 뒤 다시 시도: {}", e.toString());
+        }
     }
 
     /** 지점에 규칙이 하나도 없으면 시연용 규칙을 만든다. 이미 있으면 그대로 쓴다. */

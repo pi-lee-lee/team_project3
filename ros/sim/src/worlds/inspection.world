@@ -243,13 +243,6 @@
         <visual name="photo"><pose>0.003 0 0 0 0 0</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.004 0.6 0.45</size></box></geometry><material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>/sim/models/photo_panels/materials/textures/extinguisher.jpg</albedo_map><emissive_map>/sim/models/photo_panels/materials/textures/extinguisher.jpg</emissive_map><metalness>0</metalness><roughness>1</roughness></metal></pbr></material></visual>
       </link>
     </model>
-    <model name="photo_p2">
-      <static>true</static>
-      <pose>4.300 4.400 0.280 0 0 -1.57080</pose>
-      <link name="link">
-        <visual name="photo"><pose>0.003 0 0 0 0 0</pose><cast_shadows>false</cast_shadows><geometry><box><size>0.004 0.6 0.45</size></box></geometry><material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>/sim/models/photo_panels/materials/textures/empty.jpg</albedo_map><emissive_map>/sim/models/photo_panels/materials/textures/empty.jpg</emissive_map><metalness>0</metalness><roughness>1</roughness></metal></pbr></material></visual>
-      </link>
-    </model>
     <model name="thermal_c2_east">
       <static>true</static>
       <pose>8.150 4.100 0.280 0 0 3.14159</pose>

@@ -143,6 +143,9 @@
 /* 지도 위 화재 위치 */
 .dz button.dz-fire { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: #e5352b; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(229, 53, 43, .35); animation: dz-pulse 1s ease-in-out infinite; z-index: 2; }
 .dz-fire span { position: absolute; left: 50%; bottom: 36px; transform: translateX(-50%); padding: 1px 7px; border-radius: 6px; font-size: 13px; font-weight: 700; color: #fff; background: #e5352b; white-space: nowrap; }
+/* 열원 확인(과열, 투척 없음)은 화재와 구분해 주황 */
+.dz button.dz-fire.heat { background: #f08c00; box-shadow: 0 0 0 6px rgba(240, 140, 0, .35); }
+.dz-fire.heat span { background: #f08c00; }
 /* 예정된 점검은 이제 좁은 패널이라 한 줄로 */
 .p-schedules .dz-list { display: flex; }
 .p-schedules .dz-item:nth-child(odd) { border-right: none; }

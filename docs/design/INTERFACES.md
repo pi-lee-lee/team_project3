@@ -725,7 +725,7 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 닫은 뒤에도 감지가 계속될 때 다시 여는 유예 | 설정 `incident.reopen_grace_sec` | 60 |
 | 지도에 제어기 방향(주황 실선) 표시 | 설정 `display.control_direction`(관제 지도 · 대시보드 지도) | `false`(숨김) |
 | 열화상 사진의 색상표 · 온도 범위 · 열원 기준 | 감지 설정 `detect.thermal`(= `THERMAL` 규칙의 `params` · `grading`) | `rainbow`, 15~300°C(로그 눈금), 80°C 이상이 뜨거운 곳, 넓이 0.2% 이상 경고 · 3% 이상 비상 |
-| 순찰 감시(점검 중 1.5초마다 열화상 판독) 켜기 · 판이 이보다 작으면 판단 안 함 · 연속 횟수 | 설정 `patrol.watch`, `patrol.watch_min_width`, `patrol.watch_confirm` | `true`, 0.12(사진 가로 비율), 2 |
+| 순찰 감시(점검 중 1.5초마다 열화상 판독) 켜기 · 판이 이보다 작으면 판단 안 함 · 연속 횟수 | 설정 `patrol.watch`, `patrol.watch_min_width`, `patrol.watch_confirm` | `true`, 0.08(사진 가로 비율), 2 |
 | 사건이 끝난 뒤 멈춘 순찰을 남은 지점부터 이어 가기 | 설정 `patrol.resume` | `true` |
 | 열원(과열) 확인 거리 · 찍어 보는 횟수 | 설정 `heat.check_distance_m`, `heat.check_looks` | 1.0, 3 |
 | 감지 보고에 필요한 연속 프레임 수 | 설정 `detect.report_frames` | 5 |

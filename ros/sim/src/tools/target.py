@@ -4,8 +4,11 @@
   /sim/tools/target.sh lamp green|yellow|red|off     표시등 색
   /sim/tools/target.sh extinguisher remove|move|restore
                                                      소화기 사진 판(P1): 받침만 있는 사진으로 바꿈 / 벽을 따라 옆으로 옮김 / 원위치
+                                                     (정해 두면 무작위가 꺼진다)
+  /sim/tools/target.sh extinguisher random           무작위로 둔다: 로봇이 P1 로 갈 때마다 sim_control 이 roll 을 부른다(시뮬레이션 처음 상태)
+  /sim/tools/target.sh extinguisher roll             무작위일 때만: 있음(70%) · 없음(30%) 가운데 하나로 바꾼다
   /sim/tools/target.sh status                        현재 상태(JSON)
-  /sim/tools/target.sh reset                         전부 기본값(압력계 정상, 표시등 green, 소화기 원위치)
+  /sim/tools/target.sh reset                         전부 기본값(압력계 정상, 표시등 green, 소화기 원위치 — 무작위 끔)
 
 모양·위치·색의 원본은 worlds/world_spec.py 다(압력계 사진은 worlds/demo_images.py). 압력계 · 표시등은 충돌체가 없어
 주행과 지도에 영향이 없다.
@@ -13,6 +16,7 @@
 sim 을 다시 띄우면 월드와 함께 기본값으로 돌아간다.
 """
 import json
+import random
 import sys
 from pathlib import Path
 
@@ -22,16 +26,18 @@ import world_spec as W  # noqa: E402
 STATE_FILE = Path('/tmp/sim_target_state.json')
 DEFAULT = {'gauge': W.GAUGE['state'], 'lamp': W.LAMP['color'], 'extinguisher': 'restore'}
 EXTINGUISHER = 'photo_p1'
+EXTINGUISHER_MISSING = 0.3     # 무작위일 때 '없음'(받침만 있는 사진)이 나올 확률 — 대부분은 제자리에 있다
 
 
 def load():
+    """상태 파일이 없으면(시뮬레이션을 막 띄움) 기본값 + 소화기 무작위."""
     try:
-        st = {**DEFAULT, **json.loads(STATE_FILE.read_text())}
+        st = {**DEFAULT, 'extinguisherRandom': False, **json.loads(STATE_FILE.read_text())}
         if st['gauge'] not in W.GAUGE_VALUES:        # 예전 파일(바늘 값 숫자)
             st['gauge'] = DEFAULT['gauge']
         return st
     except (OSError, ValueError):
-        return dict(DEFAULT)
+        return {**DEFAULT, 'extinguisherRandom': True}
 
 
 def describe(st):
@@ -44,7 +50,7 @@ def describe(st):
                   'x': W.GAUGE['x'], 'y': W.GAUGE['y'], 'z': W.GAUGE['z']},
         'lamp': {'color': st['lamp'], 'x': W.LAMP['x'], 'y': round(W.LAMP['y'], 3), 'z': W.LAMP['z']},
         'extinguisher': {'state': {'restore': 'in_place', 'move': 'moved', 'remove': 'removed'}[st['extinguisher']],
-                         'x': ex and ex[0], 'y': ex and ex[1]},
+                         'random': bool(st.get('extinguisherRandom')), 'x': ex and ex[0], 'y': ex and ex[1]},
     }
 
 
@@ -71,6 +77,7 @@ def main():
         return
     if cmd == 'reset' and len(args) == 1:
         changes = dict(DEFAULT)
+        st['extinguisherRandom'] = False
     elif cmd == 'gauge' and len(args) == 2:
         if args[1] not in W.GAUGE_VALUES:
             raise SystemExit(f'gauge 는 {" | ".join(W.GAUGE_VALUES)} 중 하나입니다(정상 · 주의 · 위험 사진)')
@@ -79,6 +86,21 @@ def main():
         changes = {'lamp': args[1]}
     elif cmd == 'extinguisher' and len(args) == 2 and args[1] in ('remove', 'move', 'restore'):
         changes = {'extinguisher': args[1]}
+        st['extinguisherRandom'] = False
+    elif cmd == 'extinguisher' and args[1:] == ['random']:
+        st['extinguisherRandom'] = True
+        STATE_FILE.write_text(json.dumps(st))
+        print(json.dumps(describe(st), ensure_ascii=False))
+        return
+    elif cmd == 'extinguisher' and args[1:] == ['roll']:
+        if not st.get('extinguisherRandom'):
+            print(json.dumps(describe(st), ensure_ascii=False))     # 정해 둔 상태면 바꾸지 않는다
+            return
+        pick = 'remove' if random.random() < EXTINGUISHER_MISSING else 'restore'
+        if pick == st['extinguisher']:
+            print(json.dumps(describe(st), ensure_ascii=False))     # 그대로(모델을 다시 만들 필요 없음)
+            return
+        changes = {'extinguisher': pick}
     else:
         raise SystemExit(__doc__)
     from gazebo import Gazebo          # ROS 가 필요한 부분은 여기서부터(status 는 ROS 없이도 된다)

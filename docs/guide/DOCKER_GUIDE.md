@@ -180,8 +180,8 @@ Remove-Item Env:SIM_MODE; $env:SIM_MAP = "site"; docker compose up -d sim
 ```bash
 docker compose exec sim /sim/tools/obstacle.sh place detour    # C1 복도 팔레트 (돌아갈 수 있음)
 docker compose exec sim /sim/tools/obstacle.sh place reroute   # C2 아래쪽 막힘 (생산동으로 돌아감)
-docker compose exec sim /sim/tools/obstacle.sh place block     # C2 위쪽 막힘 (P3 진입 불가)
-docker compose exec sim /sim/tools/obstacle.sh place exit      # 비상구 앞 낮은 상자 (P3 점검: 다가가 촬영 · 경고)
+docker compose exec sim /sim/tools/obstacle.sh place block     # C2 위쪽 막힘 (P2 진입 불가)
+docker compose exec sim /sim/tools/obstacle.sh place exit      # 비상구 앞 낮은 상자 (P2 점검: 다가가 촬영 · 경고)
 docker compose exec sim /sim/tools/obstacle.sh clear           # 모두 치우기
 ```
 
