@@ -19,6 +19,9 @@ class WaffleMapGoalTest(unittest.TestCase):
         self.profile = patch.object(bridge, 'PHYSICAL', True)
         self.profile.start()
         self.addCleanup(self.profile.stop)
+        launcher = patch.object(bridge, 'MOCK_RESPONSE', False)
+        launcher.start()
+        self.addCleanup(launcher.stop)
         self.b = Mock(spec=bridge.Bridge)
         self.b.goal = None
         self.b.get_clock.return_value.now.return_value = Time()
@@ -32,12 +35,15 @@ class WaffleMapGoalTest(unittest.TestCase):
         grid.info.origin.position.x, grid.info.origin.position.y = -3.94, -1.06
         grid.data = [0, -1, 100, 100, 100, 0]
         self.b.map_msg = grid
-        for name in ('physical_goal_error', 'start_nav', 'pose'):
+        for name in ('on_goal', 'on_mock_response_goal', 'accept_goal', 'physical_goal_error', 'start_nav', 'pose'):
             setattr(self.b, name, getattr(bridge.Bridge, name).__get__(self.b))
 
-    def send(self, x, y, goal_id='manual-1'):
+    def send(self, x, y, goal_id='manual-1', *, mock_response=False):
         msg = String(data=json.dumps({'goalId': goal_id, 'x': x, 'y': y, 'yaw': 0.8}))
-        bridge.Bridge.on_goal(self.b, msg)
+        if mock_response:
+            self.b.on_mock_response_goal(msg)
+        else:
+            self.b.on_goal(msg)
 
     def test_click_top_right_cell_sends_map_pose(self):
         self.send(-3.815, -0.985)
@@ -65,8 +71,42 @@ class WaffleMapGoalTest(unittest.TestCase):
         self.assertEqual(action.pose.header.frame_id, 'map')
         self.assertAlmostEqual(action.pose.pose.orientation.z, math.sin(0.4))
 
-    def test_response_goal_is_rejected_on_free_cell(self):
+    @patch.object(bridge, 'MOCK_RESPONSE', True)
+    def test_mock_response_goal_on_free_cell_sends_map_pose(self):
+        self.send(-3.815, -0.985, '42-r1', mock_response=True)
+        action = self.b.nav.send_goal_async.call_args.args[0]
+        self.assertEqual(action.pose.header.frame_id, 'map')
+        self.assertAlmostEqual(action.pose.pose.position.x, -3.815)
+        self.assertAlmostEqual(action.pose.pose.position.y, -0.985)
+        self.assertAlmostEqual(action.pose.pose.orientation.z, math.sin(0.4))
+        self.assertAlmostEqual(action.pose.pose.orientation.w, math.cos(0.4))
+
+    @patch.object(bridge, 'MOCK_RESPONSE', True)
+    def test_mock_response_goals_reject_unknown_and_wall(self):
+        for x in (-3.865, -3.815):
+            self.send(x, -1.035, '42-r1', mock_response=True)
+        self.b.nav.send_goal_async.assert_not_called()
+        self.assertEqual(self.b.report.call_count, 2)
+        for call in self.b.report.call_args_list:
+            self.assertEqual(call.args[1:3], ('ABORTED', 'PREFLIGHT_FAILED'))
+
+    @patch.object(bridge, 'MOCK_RESPONSE', True)
+    def test_mock_response_channel_rejects_other_goal_formats(self):
+        for goal_id in ('42-b1', '42-x1', 'abc', 'manual-3', '42-1'):
+            self.send(-3.815, -0.985, goal_id, mock_response=True)
+        self.b.nav.send_goal_async.assert_not_called()
+        self.assertEqual(self.b.report.call_count, 5)
+        for call in self.b.report.call_args_list:
+            self.assertEqual(call.args[1:3], ('ABORTED', 'PREFLIGHT_FAILED'))
+
+    @patch.object(bridge, 'MOCK_RESPONSE', True)
+    def test_standard_channel_rejects_response_goal(self):
         self.send(-3.815, -0.985, '42-r1')
+        self.b.nav.send_goal_async.assert_not_called()
+        self.assertEqual(self.b.report.call_args.args[1:3], ('ABORTED', 'PREFLIGHT_FAILED'))
+
+    def test_mock_response_goal_is_rejected_when_launcher_is_off(self):
+        self.send(-3.815, -0.985, '42-r1', mock_response=True)
         self.b.nav.send_goal_async.assert_not_called()
         self.assertEqual(self.b.report.call_args.args[1:3], ('ABORTED', 'PREFLIGHT_FAILED'))
 

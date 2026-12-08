@@ -602,8 +602,13 @@ public class IncidentService {
                     .contentType(MediaType.APPLICATION_JSON).body(Map.of("deltaDeg", bearing)).retrieve().body(JsonNode.class);
             res.put("aimTries", aimTries + 1);
             jdbc.sql("UPDATE incident SET recheck = CAST(? AS jsonb) WHERE incident_id = ?").params(text(res), id).update();
-            event(id, "SYSTEM", "AIM_CORRECTED", Map.of("bearingDeg", bearing,
-                    "turnedDeg", Math.round(Math.toDegrees(turned == null ? 0 : turned.path("turnedRad").asDouble()) * 10) / 10.0), null);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("bearingDeg", bearing);
+            detail.put("turnedDeg", Math.round(Math.toDegrees(turned == null ? 0 : turned.path("turnedRad").asDouble()) * 10) / 10.0);
+            if (turned != null && turned.path("stopReason").isTextual()) {
+                detail.put("stopReason", turned.path("stopReason").asText());
+            }
+            event(id, "SYSTEM", "AIM_CORRECTED", detail, null);
             return true;
         } catch (Exception e) {
             event(id, "SYSTEM", "AIM_FAILED", Map.of("reason", message(e)), null);
