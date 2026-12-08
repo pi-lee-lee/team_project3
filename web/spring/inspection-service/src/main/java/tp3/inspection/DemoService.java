@@ -59,16 +59,16 @@ public class DemoService {
                 "전기실 문 옆 벽의 열화상 사진을 과열로 바꾸고 순찰을 시작한다. 지나가며 과열을 보면 순찰을 멈추고 그 앞에 가서 몇 초 확인한 뒤 "
                         + "사진과 함께 경고를 열고(투척은 하지 않는다) 남은 지점부터 순찰을 이어 간다. 사진을 정상으로 되돌리고 다시 순찰하면 경고가 스스로 풀린다.", "소화액 투척"});
         SCENARIOS.put("rules-abnormal", new String[]{"소방 관제 · 이상 발생",
-                "소화기를 치우고, 비상구 앞에 상자를 놓고(표시등도 빨강), 압력계를 위험(빨강 구간) 사진으로 바꾼 뒤 세 지점을 점검한다. "
-                        + "경고 3건(소화기 없음 · 비상구 앞 통로 막힘 · 압력계 위험 구간)이 뜬다 — 비상은 화재만이다.", "소방 관제"});
+                "소화기를 치우고, 비상구 앞 통로에 가방(사진 판)을 두고, 압력계를 위험(빨강 구간) 사진으로 바꾼 뒤 세 지점을 점검한다. "
+                        + "경고 3건(소화기 없음 · 비상구 앞 통로 물건 · 압력계 위험 구간)이 뜬다 — 비상은 화재만이다.", "소방 관제"});
         SCENARIOS.put("rules-restore", new String[]{"소방 관제 · 복구",
-                "상자를 치우고 대상을 원위치한 뒤 다시 점검한다. 경고가 스스로 풀린다.", "소방 관제"});
+                "통로 물건을 치우고 대상을 원위치한 뒤 다시 점검한다. 경고가 스스로 풀린다.", "소방 관제"});
         SCENARIOS.put("rules-gauge", new String[]{"소방 관제 · 압력계 단계",
                 "분전반(P3) 압력계를 정상 → 주의(노랑) → 위험(빨강) → 정상 사진으로 바꿔 가며 P3 만 네 번 점검한다. "
                         + "주의 · 위험은 경고 한 건(내용만 '주의 구간' → '위험 구간'으로 바뀜), 정상으로 돌아오면 스스로 풀린다. "
                         + "지난 과정은 P3 지점 이력에 회차마다 남는다.", "소방 관제"});
         SCENARIOS.put("reset", new String[]{"초기화",
-                "열화상 사진을 모두 정상(꺼짐)으로, 비상구 앞 상자를 치우고 대상을 원위치하며(소화기 사진은 순찰마다 무작위로), 열린 사건을 닫고 열원 경고를 풀고 투척 모드를 사람 승인으로 되돌린다.", "정리"});
+                "열화상 사진을 모두 정상(꺼짐)으로, 비상구 앞 상자 · 통로 물건을 치우고 대상을 원위치하며(소화기 사진은 순찰마다 무작위로), 열린 사건을 닫고 열원 경고를 풀고 투척 모드를 사람 승인으로 되돌린다.", "정리"});
     }
 
     /** 시연용 규칙(이름이 이 머리로 시작). 같은 이름의 규칙이 있으면 이 정의로 고치고, 없으면 지점에 켜진 규칙이 없을 때만
@@ -83,11 +83,13 @@ public class DemoService {
                      "regions": {},
                      "grading": {"type": "map", "default": "UNKNOWN",
                                  "map": {"IN_REGION": "NORMAL", "OUT_OF_REGION": "WARNING", "MISSING": "WARNING"}}}""",
+            // P2 = 비상구 앞 통로: 일반 물체 인식 모델(coco_v8n, 80종)로 '무엇이든 있으면 안 됨'. 사람은 뺀다(지나갈 수 있다)
             "P2", """
-                    {"name": "[시연] 상태 표시등", "kind": "LAMP", "enabled": true, "params": {},
-                     "regions": {"INSPECTOR": [0.0, 0.0, 1.0, 0.33]},
-                     "grading": {"type": "map", "default": "UNKNOWN",
-                                 "map": {"green": "NORMAL", "yellow": "WARNING", "red": "WARNING", "off": "WARNING"}}}""",
+                    {"name": "[시연] 비상구 앞 통로 물건", "kind": "OBJECT", "enabled": true,
+                     "params": {"label": "통로 물건", "expect": "ABSENT", "detector": "model", "model": "coco_v8n",
+                                "excludeClasses": "person", "minConfidence": 0.3},
+                     "regions": {},
+                     "grading": {"type": "map", "default": "UNKNOWN", "map": {"ABSENT": "NORMAL", "PRESENT": "WARNING"}}}""",
             // P3 = 시연 압력계 사진(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0). 색 띠로 계기판을 찾는다(style zone).
             // 비상은 화재만이라 노랑 · 빨강 모두 경고(판독 이유에 '주의 구간' · '위험 구간'이 붙는다)
             "P3", """
@@ -302,14 +304,11 @@ public class DemoService {
             case "rules-abnormal" -> {
                 ensureRules(r);
                 sim(r, robotId, "target", "extinguisher", "remove");
-                sim(r, robotId, "obstacle", "place", "exit");
-                sim(r, robotId, "target", "lamp", "red");          // 비상구 앞 상자와 함께 켜 두는 표시. 판단은 상자로 막힌 것(경고)
+                sim(r, robotId, "target", "exit", "bag");          // 비상구 앞 통로에 물건(가방 사진 판) — 카메라로 본다
                 sim(r, robotId, "target", "gauge", "danger");
                 long task = inspect(r, robotId, u, "시연: 소방 관제(이상)");
                 waitTask(r, task, 1200, "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED");
                 reportGrades(r, task);
-                long exit = jdbc.sql("SELECT count(*) FROM alert WHERE map = 'sim' AND type = 'EXIT_BLOCKED' AND state <> 'RESOLVED'").query(Long.class).single();
-                say(r, exit > 0 ? "warn" : "error", exit > 0 ? "P2 · 비상구 앞 통로 막힘 → 경고" : "비상구 앞 통로 막힘 경고가 열리지 않았습니다");
             }
             case "rules-gauge" -> {
                 ensureRules(r);

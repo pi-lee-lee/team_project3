@@ -42,10 +42,11 @@ RULES = {
     }],
     # P2 = 비상구 표시등. 이상은 비상구 앞 상자로 만든다(표시등 빨강은 함께 켜 두는 표시) — 판단은 상자로 막힌 것(경고)
     'P2': [{
-        'name': f'{TAG} 상태 표시등', 'kind': 'LAMP', 'params': {},
-        'regions': {'INSPECTOR': [0.0, 0.0, 1.0, 0.33]},
-        'grading': {'type': 'map', 'default': 'UNKNOWN',
-                    'map': {'green': 'NORMAL', 'yellow': 'WARNING', 'red': 'WARNING', 'off': 'WARNING'}},
+        'name': f'{TAG} 비상구 앞 통로 물건', 'kind': 'OBJECT',
+        'params': {'label': '통로 물건', 'expect': 'ABSENT', 'detector': 'model', 'model': 'coco_v8n',
+                   'excludeClasses': 'person', 'minConfidence': 0.3},
+        'regions': {},
+        'grading': {'type': 'map', 'default': 'UNKNOWN', 'map': {'ABSENT': 'NORMAL', 'PRESENT': 'WARNING'}},
     }],
     # P3 = 시연 압력계 사진(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0). 색 띠로 계기판을 찾는다. 비상은 화재만이라 노랑 · 빨강은 경고
     'P3': [{
@@ -126,11 +127,6 @@ def rules_on_others(admin, by):
         admin.call('PUT', f"/api/admin/rules/{r['ruleId']}", {**r, 'enabled': True})
 
 
-def open_exit_alerts(user):
-    s, alerts = user.get('/api/alerts?state=OPEN,ACKED&limit=200')
-    return [a for a in alerts if a.get('map') == 'sim' and a['type'] == 'EXIT_BLOCKED' and a.get('point_code') == 'P2']
-
-
 def open_rule_alerts(user, rule_ids):
     s, alerts = user.get('/api/alerts?state=OPEN,ACKED&limit=200')
     return [a for a in alerts if a['type'] == 'RULE_VIOLATION' and (a.get('evidence') or {}).get('ruleId') in rule_ids]
@@ -168,25 +164,20 @@ def scenario_rules(admin, user, rid, by):
     check(all(x[1] == 'NORMAL' for rs in g.values() for x in rs), '세 규칙 모두 정상')
     check(not open_rule_alerts(user, rule_ids), '규칙 경고 없음')
 
-    print('[소방 관제] 3. 대상을 바꾸고 점검: 소화기 치움 · 비상구 앞 상자(표시등 빨강 함께) · 압력계 위험(빨강 구간)')
-    check(tool('target', 'extinguisher', 'remove')[0] and tool('obstacle', 'place', 'exit')[0]
-          and tool('target', 'lamp', 'red')[0] and tool('target', 'gauge', 'danger')[0], '대상 바꾸기')
+    print('[소방 관제] 3. 대상을 바꾸고 점검: 소화기 치움 · 비상구 앞 통로에 가방(사진 판) · 압력계 위험(빨강 구간)')
+    check(tool('target', 'extinguisher', 'remove')[0] and tool('target', 'exit', 'bag')[0]
+          and tool('target', 'gauge', 'danger')[0], '대상 바꾸기')
     d = run_task(user, rid, pts, '소방 관제: 이상')
     g = grades(results_of(user, d, need))
     print('     등급:', g)
-    o3 = next(o for o in d['observations'] if o['point_code'] == 'P2')
     check(g['P1'][0][1] == 'WARNING' and g['P1'][0][2] == 'MISSING', '소화기 없음 → 경고')
-    check(o3['status'] == 'UNABLE' and o3['reason_code'] == 'BLOCKED_NO_PATH' and o3['has_image'],
-          f"P2 비상구 앞 상자에 막혀 진입 불가 · 근거 사진 ({o3['reason']})")
+    check(g['P2'][0][1] == 'WARNING' and g['P2'][0][2] == 'PRESENT', '비상구 앞 통로에 물건(카메라 · 일반 물체 인식) → 경고')
     check(g['P3'][0][1] == 'WARNING' and abs(g['P3'][0][2] - 0.9) < 0.05, f"압력계 위험 구간(0.90) → 경고 (읽은 값 {g['P3'][0][2]})")
-    alerts = wait(lambda: (lambda a: a if len(a) == 2 else None)(open_rule_alerts(user, rule_ids)), 30, '규칙 경고 2건 열림(P1 · P3)')
-    exits = open_exit_alerts(user)
-    check(len(exits) == 1 and exits[0]['grade'] == 'WARNING' and exits[0]['ref_id'] == o3['observation_id'],
-          '비상구 앞 통로 막힘 경고 1건(경고, 이 관측이 근거)', str(exits))
-    check(all(a['grade'] == 'WARNING' for a in alerts + exits), '모두 경고(비상 없음 — 비상은 화재만)')
+    alerts = wait(lambda: (lambda a: a if len(a) == 3 else None)(open_rule_alerts(user, rule_ids)), 30, '규칙 경고 3건 열림(P1 · P2 · P3)')
+    check(all(a['grade'] == 'WARNING' for a in alerts), '모두 경고(비상 없음 — 비상은 화재만)')
     s, ov = user.get('/api/dashboard/overview')
     rank = {p['code']: p.get('grade_rank') for p in ov['points']}
-    check(rank.get('P1') == 2 and rank.get('P3') == 2, f'대시보드 지점 등급 {rank}')
+    check(rank.get('P1') == 2 and rank.get('P2') == 2 and rank.get('P3') == 2, f'대시보드 지점 등급 {rank}')
     check(any(a.get('alert_id') == alerts[0]['alert_id'] for a in ov['alerts']), '대시보드 경고 목록에 표시')
     warn = next(a for a in alerts if a['grade'] == 'WARNING')
     s, a = user.post(f"/api/alerts/{warn['alert_id']}/ack", {'comment': 'e2e 확인'})
@@ -194,14 +185,13 @@ def scenario_rules(admin, user, rid, by):
     s, _ = user.post(f"/api/alerts/{warn['alert_id']}/resolve")
     check(s == 403, '경고 해제는 3 사용자에게 거부')
 
-    print('[소방 관제] 4. 상자를 치우고 원위치 후 다시 점검 → 경고가 스스로 풀림')
-    check(tool('obstacle', 'clear')[0] and tool('target', 'reset')[0], '상자 치우고 대상 원위치')
+    print('[소방 관제] 4. 통로 물건을 치우고 원위치 후 다시 점검 → 경고가 스스로 풀림')
+    check(tool('target', 'reset')[0], '통로 물건 치우고 대상 원위치')
     d = run_task(user, rid, pts, '소방 관제: 복구')
     g = grades(results_of(user, d, need))
     print('     등급:', g)
     check(all(x[1] == 'NORMAL' for rs in g.values() for x in rs), '세 규칙 모두 정상')
     wait(lambda: not open_rule_alerts(user, rule_ids), 30, '규칙 경고 자동 해제')
-    wait(lambda: not open_exit_alerts(user), 30, '비상구 앞 통로 막힘 경고 자동 해제')
     s, done = user.get('/api/alerts?state=RESOLVED&limit=50')
     check(any(a['resolved_by'] == 'SYSTEM' and (a.get('evidence') or {}).get('ruleId') in rule_ids for a in done), '해제 주체 = SYSTEM')
 

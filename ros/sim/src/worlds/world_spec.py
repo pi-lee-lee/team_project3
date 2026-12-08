@@ -114,7 +114,15 @@ GAUGE_VALUES = {'normal': 0.35, 'warning': 0.70, 'danger': 0.90}     # 사진 �
 GAUGE_R, GAUGE_RIM_R, GAUGE_HUB_R, GAUGE_NEEDLE = 0.12, 0.13, 0.02, (0.10, 0.015)   # (옛 색 계기판 — gauge_color_model)
 # 표시등: C2 끝 북쪽 벽, 비상구 표시(초록 상자) 위. 구가 벽에 닿게 중심을 반지름만큼 띄운다
 LAMP_R = 0.05
-LAMP = {'x': 7.65, 'y': Y1 - T / 2 - LAMP_R, 'z': 0.36, 'color': 'green'}
+LAMP = {'x': 7.65, 'y': Y1 - T / 2 - LAMP_R, 'z': 0.36, 'color': 'none'}
+# 실제 비상구 앞에는 비상등이 없어 표시등은 월드에 두지 않는다(color 'none'). target.sh lamp green 등으로 필요할 때만 세운다.
+
+# 비상구 앞 통로의 물건(카메라 판독용 사진 판): 비상구 점검(P2)은 '통로에 물건이 있는가'를 카메라 사진과 일반 물체 인식 모델
+# (COCO, analysis-service models/coco_v8n.onnx)로 본다. 시뮬레이션에서는 P2 와 비상구 벽 사이 바닥에 물건 사진 판을 세워 흉내 낸다.
+# 판은 충돌체가 없어 로봇은 P2 까지 가서 찍는다(통로를 완전히 막는 상자 시험은 장애물 도구 obstacle.sh place exit).
+# 사진: exit_bag.png(인터넷 제품 사진 — 시뮬레이션 시험에만 쓴다. 실제 시연은 실물 가방 등으로 한다).
+EXIT_ITEM = {'x': 7.65, 'y': 6.8, 'z': 0.2, 'facing': -90, 'size': (0.4, 0.4)}
+EXIT_ITEMS = {'bag': 'exit_bag.png'}
 # 소화기 사진 판(P1)을 "자리에서 벗어남"으로 만들 때 옮겨 놓는 곳: 같은 벽을 따라 남쪽으로 0.5m
 EXTINGUISHER_MOVED = (XO + T / 2, 3.4)
 
@@ -286,6 +294,12 @@ def gauge_color_model(value=0.8, name='target_gauge'):
     return _visual_model(name, GAUGE['x'], GAUGE['y'], GAUGE['z'], GAUGE['facing'], v)
 
 
+def exit_item_model(kind, name='target_exit_item'):
+    """비상구 앞 통로에 세우는 물건 사진 판(EXIT_ITEMS)."""
+    return texture_panel(name, EXIT_ITEM['x'], EXIT_ITEM['y'], EXIT_ITEM['z'], EXIT_ITEM['facing'], EXIT_ITEM['size'],
+                         EXIT_ITEMS[kind])
+
+
 def lamp_model(color=None, name='target_lamp'):
     rgb = LAMP_COLORS[color or LAMP['color']]
     v = _visual('bulb', '0 0 0 0 0 0', f'<sphere><radius>{LAMP_R}</radius></sphere>', rgb)
@@ -339,7 +353,7 @@ def world():
     m = ''.join(box_model(n, x, y, sx, sy, WALL_H, (0.78, 0.78, 0.8)) for n, x, y, sx, sy in WALLS)
     m += ''.join(box_model(n, x, y, sx, sy, h, rgb) for n, x, y, sx, sy, h, rgb in FIXTURES)
     m += ''.join(target_box_model(n) for n, *_ in TARGETS if n != 'target_red')   # 소화기는 사진 판(P1)으로 대신한다
-    m += gauge_model() + lamp_model()            # 처음 상태: 압력계 정상 사진, 표시등 초록
+    m += gauge_model()                           # 처음 상태: 압력계 정상 사진(표시등 · 통로 물건은 없음)
     m += ''.join(photo_panel_model(p) for p in PHOTO_PANELS)
     m += ''.join(thermal_model(s) for s in THERMAL_SPOTS)   # 열화상 사진 판(처음은 꺼짐 = 정상 사진)
     return f'''<?xml version="1.0"?>

@@ -14,7 +14,11 @@
 | 이름 | 뜻 | 쓰는 규칙 |
 | --- | --- | --- |
 | `fire_extinguisher` | 소화기 | 소화기 제자리(OBJECT, 있어야 함) |
-| `obstacle` | 통로 적치물(상자 등) | 피난 통로 막힘(OBJECT `expect: ABSENT`) |
+| `obstacle` | 통로 적치물(상자 등) | 자리만 있고 **아직 학습하지 않았다**(fire_v1 은 소화기 사진만으로 학습) |
+
+비상구 앞 통로(P2)는 이 모델 대신 공개된 일반 물체 인식 모델(YOLOv8n COCO 80종 → `src/models/coco_v8n.onnx`)로 "무엇이든 있으면 안 됨"을 본다.
+일반 모델에 소화기 사진만 더해 다시 학습하면 원래 80종을 잊어버리므로(COCO 사진을 함께 넣어야 함) 모델 두 개를 지점마다 나눠 쓴다.
+일반 모델 파일 만들기: `pip install ultralytics onnx` 뒤 `YOLO('yolov8n.pt').export(format='onnx', imgsz=640, opset=17, simplify=True)` → 나온 `yolov8n.onnx` 를 `coco_v8n.onnx` 로 넣는다.
 
 ## 준비 (한 번만)
 
