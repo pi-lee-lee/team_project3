@@ -83,7 +83,9 @@ export default function RobotForm() {
             ]} />
         </Field>
         <Field label="지도 이름"><input value={map} maxLength={64} onChange={e => setMap(e.target.value)} /></Field>
-        <Field label="실물 로봇"><Switch label="실물 로봇" checked={physical} onChange={setPhysical} /></Field>
+        <Field label="실물 로봇" hint="켜면 진입 불가 사진 촬영 전 회전과 조준에 앞서 라이다로 주변 여유를 확인합니다. 시뮬레이션에서 시험할 때 잠깐 켜도 됩니다.">
+          <Switch label="실물 로봇" checked={physical} onChange={setPhysical} />
+        </Field>
         <Field label="사용"><Switch label="사용" checked={enabled} onChange={setEnabled} /></Field>
       </Group>
 

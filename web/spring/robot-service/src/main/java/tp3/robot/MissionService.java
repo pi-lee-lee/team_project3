@@ -16,6 +16,7 @@ import tp3.robot.adapter.RobotAdapter;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -35,6 +36,8 @@ public class MissionService {
 
     private static final Logger log = LoggerFactory.getLogger(MissionService.class);
     private static final long GOAL_TIMEOUT_MS = 300_000;
+    // Waffle Pi 회전 반경 약 0.24m(Standoff.ROBOT_RADIUS) + 여유 0.06m + 바퀴 축 뒤 라이다 오프셋 약 0.064m.
+    private static final double TURN_CLEARANCE_M = 0.36;
 
     /** action: CAPTURE(도착해 촬영, 기본) / HOLD(출동: 도착만 알리고 기다린다)
      *  exitZone: 비상구 점검 지점의 비상구 앞 구역 [x1, y1, x2, y2](없으면 null). 로봇이 이 안에서 막히면 복구 없이 바로 진입 불가. */
@@ -227,14 +230,17 @@ public class MissionService {
                             Map.of("pointId", wp.pointId(), "code", wp.code(), "reasonCode", code, "reason", why,
                                     "recoveries", result.recoveries()));
                     // 진입 불가(통로 막힘)는 로봇이 막힌 곳 가까이 가서 알게 되므로 그 자리 사진을 근거로 함께 올린다.
-                    // 자동 회전이 허용된 로봇은 목적지 쪽으로 돌고, 그 외에는 멈춘 방향 그대로 찍는다.
+                    // 주변 여유 확인으로 회전을 건너뛰거나 중단하면 그 방향 그대로 찍는다.
                     byte[] evidence = null;
                     if (blocked) {
-                        if (registry.autoTurnAllowed(run.robotId)) {
-                            faceToward(a, wp.x(), wp.y());
-                        } else {
-                            log.info("미션 {} 로봇 {}: physical이 false로 명시되지 않아 진입 불가 사진을 현재 방향에서 촬영합니다",
-                                    id, run.robotId);
+                        boolean checkClearance = registry.checkBeforeTurn(run.robotId);
+                        String turnBlocked = checkClearance ? turnBlockedReason(a) : null;
+                        if (turnBlocked == null) {
+                            turnBlocked = faceToward(a, wp.x(), wp.y(), checkClearance);
+                        }
+                        if (turnBlocked != null) {
+                            log.info("미션 {} 로봇 {}: {}. 진입 불가 사진을 현재 방향에서 촬영합니다",
+                                    id, run.robotId, turnBlocked);
                         }
                         Thread.sleep(1500);   // 정지 후 영상 안정화
                         evidence = snapshotOrNull(a);
@@ -407,8 +413,12 @@ public class MissionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "투척 위치에서 대기 중인 미션이 아닙니다");
         }
         RobotAdapter a = registry.adapter(run.robotId);
-        if (!registry.autoTurnAllowed(run.robotId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "실물 로봇은 조준 회전을 하지 않습니다");
+        boolean checkClearance = registry.checkBeforeTurn(run.robotId);
+        if (checkClearance) {
+            String reason = turnBlockedReason(a);
+            if (reason != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
+            }
         }
         var start = a.state().pose();
         if (start == null) {
@@ -416,11 +426,18 @@ public class MissionService {
         }
         double target = Math.max(-0.6, Math.min(0.6, deltaRad));       // 한 번에 최대 약 34°
         double turned = 0;
+        String stopReason = null;
         long end = System.currentTimeMillis() + 8000;
         try {
             while (System.currentTimeMillis() < end && !run.cancelRequested) {
+                if (checkClearance) {
+                    stopReason = turnBlockedReason(a);
+                    if (stopReason != null) {
+                        break;
+                    }
+                }
                 var p = a.state().pose();
-                turned = Math.atan2(Math.sin(p.yaw() - start.yaw()), Math.cos(p.yaw() - start.yaw()));
+                turned = yawChange(start, p);
                 double left = target - turned;
                 if (Math.abs(left) < 0.02) {
                     break;
@@ -431,9 +448,33 @@ public class MissionService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            a.teleop(0, 0);
+            try {
+                a.teleop(0, 0);
+            } catch (RuntimeException e) {
+                if (stopReason == null) throw e;
+                // 연결이 끊기면 정지는 로봇 측 워치독에 맡기고 중단 결과를 반환한다.
+                log.info("미션 {} 로봇 {}: 조준 정지 명령을 보내지 못했습니다 ({})", missionId, run.robotId, e.getMessage());
+            }
+        }
+        if (stopReason != null) {
+            var stopped = a.state().pose();
+            if (stopped != null) turned = yawChange(start, stopped);
+            return Map.of("requestedRad", target, "turnedRad", Math.round(turned * 1000) / 1000.0, "stopReason", stopReason);
         }
         return Map.of("requestedRad", target, "turnedRad", Math.round(turned * 1000) / 1000.0);
+    }
+
+    private static double yawChange(RobotAdapter.Pose start, RobotAdapter.Pose current) {
+        double delta = current.yaw() - start.yaw();
+        return Math.atan2(Math.sin(delta), Math.cos(delta));
+    }
+
+    /** 회전할 여유가 없으면 그 이유를, 여유가 있으면 null을 돌려준다. */
+    private static String turnBlockedReason(RobotAdapter a) {
+        Double nearest = a.nearestObstacleM();
+        if (nearest == null) return "라이다 정보 없음";
+        if (nearest >= TURN_CLEARANCE_M) return null;
+        return String.format(Locale.ROOT, "회전 여유 부족 (가장 가까운 장애물 %.3f m, 기준 %.2f m)", nearest, TURN_CLEARANCE_M);
     }
 
     /** 로봇이 지금 하는 미션 ID(없으면 null). 투척 결과를 그 미션의 사건 기록으로 보낼 때 쓴다. */
@@ -580,20 +621,25 @@ public class MissionService {
      * 막힌 직후에는 Nav2 의 복구 동작(제자리 회전 등)이 취소와 엇갈려 몇 초 더 돌 수 있다 → 그 명령과 섞이지 않게
      * 먼저 로봇이 멈출 때까지(방향이 STILL_MS 동안 그대로) 기다린 뒤 돌고, 돈 뒤 잠깐 기다려 방향이 맞는지 다시 본다(최대 3번).
      * 위치를 모르거나 명령을 못 보내면 그대로 둔다(사진은 그 방향 그대로 찍힌다).
+     * 라이다 확인으로 중단하면 정지 명령을 보낸 뒤 이유를 돌려준다.
      */
-    private static void faceToward(RobotAdapter a, double tx, double ty) throws InterruptedException {
+    private static String faceToward(RobotAdapter a, double tx, double ty, boolean checkClearance) throws InterruptedException {
         final long STILL_MS = 800;
         try {
             for (int round = 0; round < 3; round++) {
                 waitStill(a, STILL_MS, 5000);
                 if (Math.abs(headingError(a, tx, ty)) < 0.1) {
-                    return;
+                    return null;
                 }
                 long end = System.currentTimeMillis() + 8000;
                 while (System.currentTimeMillis() < end) {
+                    if (checkClearance) {
+                        String reason = turnBlockedReason(a);
+                        if (reason != null) return reason;
+                    }
                     double err = headingError(a, tx, ty);
                     if (Double.isNaN(err)) {
-                        return;
+                        return null;
                     }
                     if (Math.abs(err) < 0.08) {
                         break;
@@ -614,6 +660,7 @@ public class MissionService {
                 // 연결이 끊긴 경우 로봇 측 워치독이 정지시킨다
             }
         }
+        return null;
     }
 
     /** (tx, ty) 쪽과 지금 방향의 차(rad, -π ~ π). 위치를 모르면 NaN. */

@@ -44,6 +44,9 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     private static final Logger log = LoggerFactory.getLogger(RosbridgeRobotAdapter.class);
     private static final List<String> DATA_KEYS = List.of("odom", "scan", "camera", "battery", "goalStatus", "bridge");
+    private static final long SCAN_MAX_AGE_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
+
+    private record ScanClearance(WebSocket source, long receivedAtNanos, double nearestObstacleM) {}
 
     private final ObjectMapper om = new ObjectMapper();
     private final String code;
@@ -83,6 +86,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private volatile double scanAngleInc;
     private volatile double scanRangeMin = 0.12;
     private volatile double scanRangeMax = 8.0;   // 라이다가 보내는 range_min·range_max 로 덮어쓴다
+    private volatile ScanClearance scanClearance;
     private volatile java.util.List<double[]> plan = java.util.List.of();
     private volatile java.util.List<double[]> scanMap = java.util.List.of();
     private volatile long scanMapAt;
@@ -251,7 +255,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             String text = buf.toString();
             buf.setLength(0);
             try {
-                handle(om.readTree(text));
+                handle(webSocket, om.readTree(text));
             } catch (Exception e) {
                 log.debug("[{}] bad message: {}", code, e.toString());
             }
@@ -274,7 +278,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     }
 
     // ------------------------------------------------------------- 수신 처리
-    private void handle(JsonNode n) {
+    private void handle(WebSocket source, JsonNode n) {
         String op = n.path("op").asText();
         if ("service_response".equals(op) && "topics".equals(n.path("id").asText())) {
             Set<String> s = ConcurrentHashMap.newKeySet();
@@ -382,18 +386,28 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
                 pose = new Pose(p.path("position").path("x").asDouble(), p.path("position").path("y").asDouble(), yaw);
             }
             case "scan" -> {
+                long receivedAtNanos = System.nanoTime();
                 front = frontMin(msg);
                 JsonNode rs = msg.path("ranges");
+                double rangeMin = msg.path("range_min").asDouble(Double.NaN);
+                double rangeMax = msg.path("range_max").asDouble(Double.NaN);
+                double nearest = Double.POSITIVE_INFINITY;
                 double[] arr = new double[rs.size()];
                 for (int i = 0; i < arr.length; i++) {
                     JsonNode r = rs.get(i);
-                    arr[i] = r == null || !r.isNumber() ? Double.NaN : r.asDouble();
+                    double distance = r == null || !r.isNumber() ? Double.NaN : r.asDouble();
+                    arr[i] = distance;
+                    if (Double.isFinite(distance) && rangeMin < distance && distance < rangeMax) {
+                        nearest = Math.min(nearest, distance);
+                    }
                 }
                 scanAngleMin = msg.path("angle_min").asDouble();
                 scanAngleInc = msg.path("angle_increment").asDouble();
                 scanRangeMin = msg.path("range_min").asDouble(scanRangeMin);
                 scanRangeMax = msg.path("range_max").asDouble(scanRangeMax);
                 scanRanges = arr;
+                scanClearance = rs.isArray() && Double.isFinite(rangeMin) && Double.isFinite(rangeMax) && rangeMin < rangeMax
+                        ? new ScanClearance(source, receivedAtNanos, nearest) : null;
             }
             case "battery" -> {
                 double pct = msg.path("percentage").asDouble(Double.NaN);
@@ -598,6 +612,18 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         boolean fresh = b != null && now - b < 3000;
         return new State(ws != null, pose, battery, front, ages, fresh ? navReady : (b == null ? null : false),
                 fresh ? localized : null);
+    }
+
+    @Override
+    public Double nearestObstacleM() {
+        ScanClearance scan = scanClearance;
+        WebSocket connection = ws;
+        if (closed || connection == null || connection.isInputClosed() || connection.isOutputClosed()
+                || scan == null || scan.source() != connection
+                || System.nanoTime() - scan.receivedAtNanos() > SCAN_MAX_AGE_NANOS) {
+            return null;
+        }
+        return scan.nearestObstacleM();
     }
 
     @Override
