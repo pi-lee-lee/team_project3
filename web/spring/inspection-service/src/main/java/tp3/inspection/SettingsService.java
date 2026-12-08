@@ -42,7 +42,7 @@ public class SettingsService {
                  "grading": {"type": "ranges", "ranges": [{"max": 0.002, "grade": "NORMAL"},
                              {"min": 0.002, "max": 0.03, "grade": "WARNING"}], "default": "EMERGENCY"}}""");
         DEFAULTS.put("patrol.watch", "true");                   // 순찰(점검) 중 1.5초마다 카메라 사진을 열화상 판독(PatrolWatchService)
-        DEFAULTS.put("patrol.watch_min_width", "0.12");         // 열화상 판이 사진 가로의 이 비율보다 작게 보이면 판단하지 않는다
+        DEFAULTS.put("patrol.watch_min_width", "0.08");         // 열화상 판이 사진 가로의 이 비율보다 작게 보이면 판단하지 않는다(옆 벽의 판은 작게 비스듬히 보인다 — 6%로 보인 사진도 등급은 맞게 읽었다)
         DEFAULTS.put("patrol.watch_confirm", "2");              // 같은 등급이 연속 이만큼 나와야 감지로 본다
         DEFAULTS.put("patrol.resume", "true");                  // 화재 · 열원 확인으로 멈춘 순찰을 사건이 끝나면 남은 지점부터 이어서
         DEFAULTS.put("heat.check_distance_m", "1.0");           // 열원(경고)을 보면 이 거리 앞에 가서 확인한다

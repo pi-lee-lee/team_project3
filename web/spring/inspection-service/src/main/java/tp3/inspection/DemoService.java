@@ -275,6 +275,13 @@ public class DemoService {
                 say(r, "ok", "가 보니 열원이 없어 쏘지 않고 오탐으로 닫았습니다");
             }
             case "heat-check" -> {
+                // 앞서 남은 열원 경고가 열려 있으면 '이미 확인한 열원'이라 들르지 않는다 — 시연은 깨끗한 상태에서 시작
+                int left = jdbc.sql("""
+                        UPDATE alert SET state = 'RESOLVED', resolved_by = ?, resolved_at = now(), updated_at = now(), comment = '시연 시작 전 정리'
+                        WHERE map = 'sim' AND type = 'HEAT_WARNING' AND state <> 'RESOLVED'""").param(u.login()).update();
+                if (left > 0) {
+                    say(r, "info", "남아 있던 열원 경고 " + left + "건 풂(시연 시작 전 정리)");
+                }
                 mode(r, "APPROVAL", u);
                 sim(r, robotId, "fire", "set", HEAT_SPOT, "warning");
                 say(r, "step", "전기실 문 옆 벽의 열화상 사진을 과열로 바꿈");
