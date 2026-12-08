@@ -109,11 +109,13 @@ function Header({ d, open }: { d: DashData; open: (r: Ref) => void }) {
   const services = d.system?.services ?? [];
   const down = services.filter((s) => s.status !== 'UP').length;
   const critical = d.alerts.some((a) => a.severity === 'CRITICAL');
+  const field = d.alerts.filter((a) => a.group === 'field').length;
+  const others = d.alerts.length - field;
   return (
     <header className="dz-header">
       <div className="brand"><span className="logo"><Icon name="flame.fill" size={24} /></span>화재 점검 로봇 <b>통합 관제</b></div>
-      <div className={`dz-state ${d.error ? 'red' : critical ? 'red' : d.alerts.length ? 'orange' : 'green'}`}>
-        <i />{d.error ? `서버 응답 없음 · ${d.error}` : critical ? '비상 · 즉시 확인' : d.alerts.length ? `경고 ${d.alerts.length}건` : '정상 운용 중'}
+      <div className={`dz-state ${d.error ? 'red' : critical ? 'red' : field ? 'orange' : others ? 'blue' : 'green'}`}>
+        <i />{d.error ? `서버 응답 없음 · ${d.error}` : critical ? '비상 · 즉시 확인' : field ? `경고 ${field}건` : others ? `확인할 일 ${others}건` : '정상 운용 중'}
       </div>
       {d.launchMode && (
         <div className={`dz-mode ${d.launchMode === 'AUTO' ? 'purple' : 'blue'}`} title="화재 대응 시 투척을 시작하는 방식">

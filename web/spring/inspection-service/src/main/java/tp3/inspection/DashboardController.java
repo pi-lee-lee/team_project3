@@ -97,6 +97,14 @@ public class DashboardController {
     }
 
     /**
+     * 재확인 항목(재촬영 후보 · 확인 불가)은 지점마다 한 줄: 그 지점의 가장 최근 관측이 문제일 때만 올린다.
+     * 그 뒤에 제대로 찍힌 사진이 있으면(다시 점검이든 다음 순찰이든) 풀린 것으로 보고 빠진다.
+     */
+    private static final String LATEST_OF_POINT = """
+            NOT EXISTS (SELECT 1 FROM observation lo WHERE lo.point_id = s.point_id
+                        AND (lo.captured_at, lo.observation_id) > (s.captured_at, s.observation_id))""";
+
+    /**
      * 주의할 일. 한 줄의 모양: type · severity(CRITICAL/WARNING) · title · detail · at · ref_kind · ref_id · task_id.
      * 화면은 ref_kind 로 어떤 상세 창을 열지 정한다.
      */
@@ -112,10 +120,15 @@ public class DashboardController {
                     SELECT 'OBS_UNABLE', 'WARNING', s.captured_at, 'observation', s.observation_id, s.task_id, s.point_id,
                            coalesce(s.reason_code, s.reason) FROM s
                     WHERE s.status = 'UNABLE' AND s.review_result IS NULL
+                      -- 비상구 앞 통로 막힘으로 못 간 것은 '비상구 앞 통로 막힘' 경고(경고 표)가 이미 맡는다 — 재확인으로 한 번 더 올리지 않는다
+                      AND NOT EXISTS (SELECT 1 FROM alert x WHERE x.type = 'EXIT_BLOCKED' AND x.ref_kind = 'observation'
+                                      AND x.ref_id = s.observation_id)
+                      AND {LATEST_OF_POINT}
                   UNION ALL
                     SELECT 'OBS_RETAKE', 'WARNING', s.captured_at, 'observation', s.observation_id, s.task_id, s.point_id,
                            NULL FROM s
                     WHERE s.status = 'CAPTURED' AND s.verdict = 'RETAKE' AND s.review_result IS NULL
+                      AND {LATEST_OF_POINT}
                   UNION ALL
                     SELECT 'TASK_' || t.status, 'WARNING', t.updated_at, 'task', t.task_id, t.task_id, NULL,
                            t.status_reason FROM inspection_task t
@@ -124,7 +137,7 @@ public class DashboardController {
                 SELECT a.type, a.severity, a.at, a.ref_kind, a.ref_id, a.task_id, a.detail,
                        p.code AS point_code, p.name AS point_name
                 FROM a LEFT JOIN inspection_point p USING (point_id)
-                ORDER BY (a.severity = 'CRITICAL') DESC, a.at DESC LIMIT 60""")
+                ORDER BY (a.severity = 'CRITICAL') DESC, a.at DESC LIMIT 60""".replace("{LATEST_OF_POINT}", LATEST_OF_POINT))
                 .params(hours, hours).query().listOfRows();
     }
 

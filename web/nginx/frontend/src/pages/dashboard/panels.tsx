@@ -8,7 +8,7 @@ import { drawZone, mapGeo } from '../../mapGeo';
 import { drawRobot } from '../user/Monitor';
 import { EVENT_LABEL, eventText } from '../user/inspectionText';
 import { INCIDENT_STATE, INCIDENT_TYPE, LAUNCH_MODE, checkText } from '../user/scenarioText';
-import { POINT_STATE_TEXT, fmtDur, pointState, type DashData, type Ref } from './data';
+import { ALERT_GROUPS, POINT_STATE_TEXT, fmtDur, pointState, type Alert, type DashData, type Ref } from './data';
 
 export interface PanelProps { d: DashData; open: (ref: Ref) => void }
 export interface PanelDef {
@@ -38,15 +38,18 @@ function Kpi({ d, open }: PanelProps) {
   const enabled = d.robots.filter((r) => r.enabled).length;
   const queued = d.backlog?.total ?? 0;
   const critical = d.alerts.filter((a) => a.severity === 'CRITICAL').length;
+  const n = { field: 0, check: 0, system: 0 };
+  d.alerts.forEach((a) => { n[a.group] += 1; });
   const tiles: { label: string; value: ReactNode; sub?: string; tone?: string; icon: string; ref?: Ref }[] = [
-    { label: '경고', value: d.alerts.length, sub: critical ? `비상 ${critical}건` : '비상 없음', tone: critical ? 'red' : d.alerts.length ? 'orange' : 'green', icon: 'bell.fill' },
+    { label: '경고 · 재확인 · 시스템', value: <>{n.field}<small className="check-ink"> · {n.check}</small><small className="red-ink"> · {n.system}</small></>,
+      sub: critical ? `비상 ${critical}건` : '비상 없음', tone: critical ? 'red' : n.field ? 'orange' : n.check ? 'blue' : 'green', icon: 'bell.fill' },
     { label: '로봇 연결', value: <>{online}<small>/{enabled}</small></>, sub: enabled - online ? `${enabled - online}대 끊김` : '모두 연결됨', tone: enabled - online ? 'red' : 'green', icon: 'cpu', ref: d.robotId ? { kind: 'robot', id: d.robotId } : undefined },
     { label: '진행 중 작업', value: d.activeTasks.length, sub: '지금 수행 중', tone: 'blue', icon: 'play.fill', ref: { kind: 'tasks', group: 'active' } },
     { label: '대기 중 예약', value: queued, sub: queued ? '로봇이 비면 이어서 실행' : '밀린 예약 없음', tone: queued ? 'orange' : 'gray', icon: 'hourglass' },
     { label: '오늘 완료', value: t?.tasks.completed ?? '-', sub: `오늘 요청 ${t?.tasks.total ?? '-'}건`, tone: 'green', icon: 'checkmark.circle.fill', ref: { kind: 'tasks', group: 'done' } },
     { label: '오늘 실패·중단', value: t?.tasks.failed ?? '-', sub: `취소 ${t?.tasks.cancelled ?? '-'}건`, tone: t?.tasks.failed ? 'red' : 'gray', icon: 'xmark.circle.fill', ref: { kind: 'tasks', group: 'failed' } },
     { label: '판정 대기', value: t?.observations.unreviewed ?? '-', sub: `오늘 촬영 ${t?.observations.total ?? '-'}건`, tone: t?.observations.unreviewed ? 'blue' : 'gray', icon: 'eye' },
-    { label: '이상 · 확인 불가', value: <>{t?.observations.abnormal ?? '-'}<small> · {t?.observations.unable ?? '-'}</small></>, sub: `정상 ${t?.observations.normal ?? '-'}건`, tone: t?.observations.abnormal || t?.observations.unable ? 'orange' : 'gray', icon: 'exclamationmark.triangle.fill' },   // 이상 판정도 경고 색(빨강은 비상 = 화재만)
+    { label: '오늘 이상 · 확인 불가', value: <>{t?.observations.abnormal ?? '-'}<small> · {t?.observations.unable ?? '-'}</small></>, sub: `정상 ${t?.observations.normal ?? '-'}건`, tone: t?.observations.abnormal || t?.observations.unable ? 'orange' : 'gray', icon: 'exclamationmark.triangle.fill' },   // 이상 판정도 경고 색(빨강은 비상 = 화재만)
   ];
   return (
     <div className="dz-kpis">
@@ -233,16 +236,27 @@ function Alerts({ d, open }: PanelProps) {
   if (!d.alerts.length) return <Empty><Icon name="checkmark.circle.fill" size={30} className="ok-ink" /><br />지금 주의할 일이 없습니다</Empty>;
   return (
     <div className="dz-list scroll">
-      {d.alerts.map((a) => (
-        <button key={a.key} className={`dz-item alert ${a.severity === 'CRITICAL' ? 'red' : 'orange'}`} onClick={() => open(a.ref)}>
-          <Icon name={a.icon} size={22} />
-          <span className="grow">
-            <b>{a.title}</b>
-            {a.detail && <span className="line dim">{a.detail}</span>}
-          </span>
-          <span className="when">{a.at ? ago(a.at) : '지금'}</span>
-        </button>
-      ))}
+      {ALERT_GROUPS.map(([g, label, icon]) => {
+        const list = d.alerts.filter((a) => a.group === g);
+        if (!list.length) return null;
+        // 색: 로봇·서버 = 빨강, 재확인 = 파랑, 경고 = 주황(화재 등 비상은 빨강)
+        const tone = (a: Alert) => (g === 'system' ? 'red' : g === 'check' ? 'blue' : a.severity === 'CRITICAL' ? 'red' : 'orange');
+        return (
+          <div key={g} className={`dz-alert-group ${g}`}>
+            <div className="dz-alert-head"><Icon name={icon} size={16} />{label}<span className="count">{list.length}</span></div>
+            {list.map((a) => (
+              <button key={a.key} className={`dz-item alert ${tone(a)}`} onClick={() => open(a.ref)}>
+                <Icon name={a.icon} size={22} />
+                <span className="grow">
+                  <b>{a.title}</b>
+                  {a.detail && <span className="line dim">{a.detail}</span>}
+                </span>
+                <span className="when">{a.at ? ago(a.at) : '지금'}</span>
+              </button>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }
