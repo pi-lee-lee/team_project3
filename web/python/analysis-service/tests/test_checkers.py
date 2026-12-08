@@ -400,6 +400,42 @@ def test_object():
     print('object 방향·거리·ABSENT·model: ok')
 
 
+def test_object_model_filter():
+    """인식 모델 방식: 여러 클래스 · 빼는 클래스 · 기대 영역(비상구 앞 통로에 '무엇이든 있으면 안 됨').
+    실제 모델 대신 정해진 상자를 돌려주는 가짜 모델로 시험한다(onnxruntime 없이)."""
+    from checkers import yolo
+
+    class Stub:
+        def __init__(self, dets):
+            self.dets = dets
+
+        def detect(self, rgb, conf=0.25, iou=0.5):
+            return [d for d in self.dets if d[1] >= conf]
+
+    img = frame(canvas((200, 200, 200))[0])                     # 640 × 480
+    rule = {'ruleId': 30, 'kind': 'OBJECT', 'regions': {'INSPECTOR': [0.2, 0.3, 0.8, 1.0]},
+            'params': {'detector': 'model', 'model': 'stub_coco', 'expect': 'ABSENT', 'excludeClasses': 'person'},
+            'grading': {'type': 'map', 'map': {'ABSENT': 'NORMAL', 'PRESENT': 'WARNING'}, 'default': 'UNKNOWN'}}
+    cases = [
+        ('빈 통로', [], 'ABSENT'),
+        ('통로 가운데 가방', [('suitcase', 0.48, [150, 150, 400, 450])], 'PRESENT'),
+        ('사람은 뺀다', [('person', 0.9, [200, 100, 400, 470])], 'ABSENT'),
+        ('영역 밖(위쪽 벽)의 물건은 세지 않는다', [('clock', 0.8, [280, 10, 360, 80])], 'ABSENT'),
+        ('영역 밖이 더 확실해도 영역 안의 것을 본다', [('clock', 0.9, [280, 10, 360, 80]), ('chair', 0.5, [300, 250, 420, 450])], 'PRESENT'),
+        ('신뢰도가 낮으면 없음', [('chair', 0.2, [300, 250, 420, 450])], 'ABSENT'),
+    ]
+    for name, dets, want in cases:
+        yolo._cache['stub_coco'] = Stub(dets)
+        out = run_rule(img, rule, 'INSPECTOR')
+        assert out['value'] == want, (name, out)
+        print(f'object model {name}: {out["value"]} {out["grade"]} — {out["reason"]}')
+    # 찾을 클래스를 정하면 그 밖의 클래스는 무시
+    yolo._cache['stub_coco'] = Stub([('chair', 0.6, [300, 250, 420, 450])])
+    only = dict(rule, params={**rule['params'], 'className': 'suitcase, backpack'})
+    assert run_rule(img, only, 'INSPECTOR')['value'] == 'ABSENT'
+    yolo._cache.pop('stub_coco', None)
+
+
 def test_engine():
     kinds = [c['kind'] for c in describe()]
     assert kinds == ['OBJECT', 'GAUGE', 'LAMP', 'THERMAL'] and set(kinds) == set(CHECKERS), kinds
@@ -422,6 +458,6 @@ def test_engine():
 
 
 if __name__ == '__main__':
-    for t in (test_grade, test_gauge, test_gauge_dial, test_gauge_zone, test_lamp, test_thermal, test_thermal_rainbow, test_object, test_engine):
+    for t in (test_grade, test_gauge, test_gauge_dial, test_gauge_zone, test_lamp, test_thermal, test_thermal_rainbow, test_object, test_object_model_filter, test_engine):
         t()
     print('ALL OK')

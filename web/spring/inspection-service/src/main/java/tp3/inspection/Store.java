@@ -25,7 +25,8 @@ public class Store {
 
     // ------------------------------------------------------------- 지점
     private static final String POINT = "SELECT point_id, map, code, name, description, x, y, yaw_deg, active,"
-            + " exit_zone::text AS exit_zone FROM inspection_point";   // exit_zone: 비상구 앞 구역 "[x1, y1, x2, y2]" 또는 null
+            + " exit_zone::text AS exit_zone, min_brightness, max_brightness, min_sharpness, quality_roi::text AS quality_roi"
+            + " FROM inspection_point";   // exit_zone: 비상구 앞 구역 "[x1, y1, x2, y2]" 또는 null. min_*/max_* · quality_roi: 지점별 품질 기준(null = 기본값)
 
     public List<Map<String, Object>> points(boolean includeInactive) {
         return jdbc.sql(POINT + (includeInactive ? "" : " WHERE active") + " ORDER BY code").query().listOfRows();
@@ -40,6 +41,14 @@ public class Store {
                         INSERT INTO inspection_point (map, code, name, description, x, y, yaw_deg)
                         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING point_id""")
                 .params(map, code, name, desc, x, y, yaw).query(Long.class).single();
+    }
+
+    /** 지점별 사진 품질 기준. null 이면 그 항목은 분석 서비스의 기본 기준을 쓴다. */
+    public void updateQuality(long id, Double minBrightness, Double maxBrightness, Double minSharpness, double[] roi) {
+        String r = roi == null ? null : String.format(java.util.Locale.ROOT, "[%.3f, %.3f, %.3f, %.3f]", roi[0], roi[1], roi[2], roi[3]);
+        jdbc.sql("UPDATE inspection_point SET min_brightness = ?, max_brightness = ?, min_sharpness = ?, quality_roi = ?::jsonb,"
+                        + " updated_at = now() WHERE point_id = ?")
+                .params(minBrightness, maxBrightness, minSharpness, r, id).update();
     }
 
     public void updatePoint(long id, String map, String name, String desc, double x, double y, double yaw, boolean active) {

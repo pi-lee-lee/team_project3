@@ -196,6 +196,7 @@
 | --- | --- | --- | --- |
 | C1 `POST /jobs` (있음) | `{"observationId"}` | 202. 워커가 사진과 규칙을 inspection-service 에서 받아 판독하고 결과를 보낸다(S4) | 점검 사진 |
 | C2 `POST /check` (새로) | multipart: `image`(JPEG), `request` = `{"rules": [규칙…], "robotKind", "cameraFrame", "camera": {…}}` | `{"quality": {…}, "results": [결과…]}` (즉시) | 도착 후 재판독, 규칙 시험, 마커 · 대상 위치 재기 |
+| 관측 규칙 `GET /internal/observations/{id}/rules` | — | `{"robotKind", "cameraFrame", "camera", "rules": [규칙…], "quality": {"minBrightness"?, "maxBrightness"?, "minSharpness"?, "roi"?}}` | 분석 서비스가 사진마다 받아 간다. `quality` 는 그 지점의 품질 기준(값이 있는 것만, `inspection_point.min_brightness` 등, `roi` = 관심 영역 `quality_roi` [x0, y0, x1, y1] 사진 비율) — 기본 기준(`analysis_criteria`) 위에 덮어써서 재촬영 후보를 가린다 |
 | C3 `GET /checkers` (새로) | — | `[{"kind", "version", "valueType": "number" \| "label", "paramsSchema": {JSON Schema}, "labels": […]}]` | 관리자 화면이 규칙 입력 폼을 이것으로 만든다 |
 
 - C1 의 워커는 `GET {inspection}/internal/observations/{id}/rules` 로 그 관측의 지점 · 로봇 종류에 맞는 규칙 목록을 받는다(4.3).
@@ -668,7 +669,7 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 같은 규칙의 다음 결과가 `NORMAL` | 자동 해제(`resolved_by = SYSTEM`) |
 | 결과가 `UNKNOWN` | 열린 경고는 그대로 둔다(정상 확인이 아니다). 새 경고는 만들지 않고 지점이 "확인 필요"로 보인다 |
 | 사람이 관측을 "정상"으로 판정 | 그 관측에서 나온 경고를 해제한다. "이상"이면 `EMERGENCY` 로 올린다 |
-| 확인 불가 관측 · 실패한 작업 | 지금 대시보드가 계산하던 것(`OBS_UNABLE` · `TASK_FAILED` 등)을 같은 표에 `WARNING` 으로 넣는다 |
+| 확인 불가 관측 · 재촬영 후보 · 실패한 작업 | 경고 표에 넣지 않고 그때그때 계산한다(`DashboardController`). 재촬영 후보 · 확인 불가는 '재확인'(지점마다 가장 최근 관측이 문제일 때 한 줄, 비상구 막힘은 `EXIT_BLOCKED` 가 맡음), 작업 실패 · 중단은 '로봇·서버'로 묶어 보인다(실행 안내 RUNNING.md '경고 세 묶음') |
 | 사건 | `FIRE_DETECTED`(`EMERGENCY`). 사건이 닫히면 같이 해제 |
 
 지점의 등급 = 그 지점 규칙들의 가장 최근 결과 가운데 가장 나쁜 것. 사람 판정이 있으면 그것이 우선한다.

@@ -19,7 +19,17 @@ export type Ref =
 
 /** 등급: CRITICAL = 비상(빨강), WARNING = 경고(주황). 경고가 없으면 정상. */
 export type Severity = 'CRITICAL' | 'WARNING';
-export interface Alert { key: string; severity: Severity; icon: string; title: string; detail: string; at: string | number | null; ref: Ref }
+/** 묶음: field = 경고(현장 문제), check = 재확인(현장이 괜찮은지 모름), system = 로봇·서버 문제 */
+export type AlertGroup = 'field' | 'check' | 'system';
+export const ALERT_GROUPS: [AlertGroup, string, string][] = [
+  ['field', '경고', 'exclamationmark.triangle.fill'], ['check', '재확인', 'photo'], ['system', '로봇·서버 문제', 'cpu'],
+];
+export interface Alert { key: string; severity: Severity; group: AlertGroup; icon: string; title: string; detail: string; at: string | number | null; ref: Ref }
+
+/** 서버 경고 종류 → 묶음. 여기 없는 종류는 경고 */
+const GROUP_OF: Record<string, AlertGroup> = {
+  OBS_UNABLE: 'check', OBS_RETAKE: 'check', TASK_FAILED: 'system', TASK_INTERRUPTED: 'system',
+};
 
 export interface DashData {
   overview: DashOverview | null;
@@ -124,7 +134,7 @@ function fromServer(a: DashAlert): Alert {
       : a.ref_kind === 'robot' && a.ref_id ? { kind: 'robot', id: a.ref_id }
         : { kind: 'task', id: a.task_id ?? a.ref_id ?? 0 };
   return {
-    key: a.alert_id ? `alert-${a.alert_id}` : `${a.type}-${a.ref_kind}-${a.ref_id}`, severity: a.severity, icon,
+    key: a.alert_id ? `alert-${a.alert_id}` : `${a.type}-${a.ref_kind}-${a.ref_id}`, severity: a.severity, group: GROUP_OF[a.type] ?? 'field', icon,
     // 경고 표에서 온 것은 제목이 이미 있다(지점 · 규칙 이름 등)
     title: a.title ? a.title : where ? `${where} · ${label}` : label,
     detail: a.title ? [a.detail, a.state === 'ACKED' ? '확인함' : ''].filter(Boolean).join(' · ')
@@ -137,13 +147,13 @@ function fromServer(a: DashAlert): Alert {
 function buildAlerts(o: DashOverview | null, robots: RobotStatus[], backlog: Backlog | null, sys: SystemStatus | null): Alert[] {
   const out: Alert[] = [];
   sys?.services.filter((s) => s.status !== 'UP').forEach((s) => out.push({
-    key: `svc-${s.name}`, severity: 'CRITICAL', icon: 'server.rack', title: `${s.name} 응답 없음`, detail: `상태 ${s.status}`, at: null, ref: { kind: 'system' },
+    key: `svc-${s.name}`, severity: 'CRITICAL', group: 'system', icon: 'server.rack', title: `${s.name} 응답 없음`, detail: `상태 ${s.status}`, at: null, ref: { kind: 'system' },
   }));
   robots.filter((r) => r.enabled && !r.connected).forEach((r) => out.push({
-    key: `robot-${r.robotId}`, severity: 'CRITICAL', icon: 'wifi.slash', title: `${r.code} 연결 끊김`, detail: r.name, at: null, ref: { kind: 'robot', id: r.robotId },
+    key: `robot-${r.robotId}`, severity: 'CRITICAL', group: 'system', icon: 'wifi.slash', title: `${r.code} 연결 끊김`, detail: r.name, at: null, ref: { kind: 'robot', id: r.robotId },
   }));
   backlog?.robots.filter((b) => b.count > 0).forEach((b) => out.push({
-    key: `delay-${b.robotId}`, severity: 'WARNING', icon: 'hourglass',
+    key: `delay-${b.robotId}`, severity: 'WARNING', group: 'system', icon: 'hourglass',
     title: `${b.robotCode ?? `로봇 ${b.robotId}`} · 예약 ${b.count}건 대기`,
     detail: `최대 ${fmtDur(b.maxDelaySec)} 지연${b.waitReason ? ` · ${b.waitReason}` : ''}`, at: null,
     ref: b.queue[0] ? { kind: 'schedule', id: b.queue[0].scheduleId } : { kind: 'robot', id: b.robotId },

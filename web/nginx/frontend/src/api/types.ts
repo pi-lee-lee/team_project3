@@ -79,6 +79,12 @@ export interface Point {
   active: boolean;
   /** 비상구 앞 구역 "[x1, y1, x2, y2]"(지도 좌표, m). 비상구 점검 지점만 있다 */
   exit_zone?: string | null;
+  /** 지점별 사진 품질 기준(null = 관리자 '분석 기준'의 기본값) */
+  min_brightness?: number | null;
+  max_brightness?: number | null;
+  min_sharpness?: number | null;
+  /** 지점별 관심 영역 "[x0, y0, x1, y1]"(사진 비율) 또는 null(기본값) */
+  quality_roi?: string | null;
 }
 
 export type TaskStatus =
@@ -282,7 +288,7 @@ export type LaunchMode = 'APPROVAL' | 'AUTO';
 
 /** 판독기 종류(analysis-service GET /checkers). paramsSchema 로 규칙 입력 폼을 그린다 */
 export interface SchemaProp {
-  type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[];
+  type?: string; title?: string; description?: string; default?: unknown; formDefault?: unknown; enum?: unknown[];
   minimum?: number; maximum?: number;
 }
 export interface CheckerInfo {
@@ -464,7 +470,8 @@ export interface Api {
   // 지점
   points(): Promise<Point[]>;
   adminPoints(): Promise<Point[]>;
-  savePoint(p: { map: string; point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null }): Promise<Point>;
+  savePoint(p: { map: string; point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null;
+    quality?: { minBrightness: number | null; maxBrightness: number | null; minSharpness: number | null; roi: number[] | null } }): Promise<Point>;
   pointHistory(id: number): Promise<{ point: Point; observations: Observation[] }>;
   // 작업
   tasks(group?: string): Promise<TaskRow[]>;

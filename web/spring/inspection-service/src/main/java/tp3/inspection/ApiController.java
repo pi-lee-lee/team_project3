@@ -79,6 +79,9 @@ public class ApiController {
             if (b.has("exitZone")) {
                 store.updateExitZone(id, exitZone(b.path("exitZone")));
             }
+            if (b.has("quality")) {
+                quality(id, b.path("quality"));
+            }
             return store.point(id).orElseThrow();
         } catch (DuplicateKeyException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 있는 코드입니다");
@@ -97,7 +100,48 @@ public class ApiController {
         if (b.has("exitZone")) {
             store.updateExitZone(id, exitZone(b.path("exitZone")));
         }
+        if (b.has("quality")) {
+            quality(id, b.path("quality"));
+        }
         return store.point(id).orElseThrow();
+    }
+
+    /**
+     * 지점별 사진 품질 기준. body 의 "quality": {"minBrightness", "maxBrightness", "minSharpness", "roi"} — 빈 값(null)은 기본 기준을 쓴다.
+     * 밝기는 0~255, 선명도는 0 이상, 밝기 최소 < 최대. roi = 관심 영역 [왼쪽, 위, 오른쪽, 아래](사진 비율 0~1, 한 변 0.1 이상).
+     */
+    private void quality(long id, JsonNode q) {
+        Double lo = q.hasNonNull("minBrightness") ? q.path("minBrightness").asDouble() : null;
+        Double hi = q.hasNonNull("maxBrightness") ? q.path("maxBrightness").asDouble() : null;
+        Double sh = q.hasNonNull("minSharpness") ? q.path("minSharpness").asDouble() : null;
+        if ((lo != null && (lo < 0 || lo > 255)) || (hi != null && (hi < 0 || hi > 255)) || (sh != null && sh < 0)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "밝기는 0~255, 선명도는 0 이상입니다");
+        }
+        if (lo != null && hi != null && lo >= hi) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "밝기 최소가 최대보다 작아야 합니다");
+        }
+        store.updateQuality(id, lo, hi, sh, roi(q.get("roi")));
+    }
+
+    /** 관심 영역 [x0, y0, x1, y1](사진 비율). null · 빈 배열이면 지운다(기본 관심 영역을 쓴다). */
+    private static double[] roi(JsonNode r) {
+        if (r == null || r.isNull() || (r.isArray() && r.isEmpty())) {
+            return null;
+        }
+        if (!r.isArray() || r.size() != 4) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "관심 영역은 [왼쪽, 위, 오른쪽, 아래] 숫자 네 개입니다");
+        }
+        double[] v = new double[4];
+        for (int i = 0; i < 4; i++) {
+            if (!r.get(i).isNumber() || r.get(i).asDouble() < 0 || r.get(i).asDouble() > 1) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "관심 영역은 0~1(사진 비율)입니다");
+            }
+            v[i] = r.get(i).asDouble();
+        }
+        if (v[2] - v[0] < 0.1 || v[3] - v[1] < 0.1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "관심 영역은 왼쪽 < 오른쪽, 위 < 아래이고 한 변이 0.1 이상이어야 합니다");
+        }
+        return v;
     }
 
     /** 비상구 앞 구역: [x1, y1, x2, y2](지도 좌표, m) → 정렬한 사각형. null · 빈 배열이면 지운다. 한 변이 0.3m 보다 작으면 거부. */

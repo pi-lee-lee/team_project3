@@ -120,14 +120,36 @@ def check_rules(jpeg: bytes, spec: dict, verdict: str, skip_on_retake: bool) -> 
     return checkers.run_rules(frame, rules, spec.get('robotKind'))
 
 
+def with_point_quality(c: dict, spec: dict | None) -> dict:
+    """기본 기준 위에 그 지점의 품질 기준(spec["quality"]: minBrightness · maxBrightness · minSharpness · roi, 값이 있는 것만)을 덮어쓴다.
+    roi(관심 영역 [왼쪽, 위, 오른쪽, 아래], 사진 비율)는 밝기 · 선명도를 잴 부분 — 지점마다 대상이 찍히는 자리로 맞추면
+    대상과 상관없는 민무늬 벽 · 바닥 때문에 '흐림'으로 잘못 뜨지 않는다. 모양이 틀린 roi 는 버리고 기본값을 쓴다."""
+    q = (spec or {}).get('quality') or {}
+    out = dict(c)
+    used = {}
+    for k in ('minBrightness', 'maxBrightness', 'minSharpness'):
+        if isinstance(q.get(k), (int, float)):
+            out[k] = float(q[k])
+            used[k] = q[k]
+    r = q.get('roi')
+    if (isinstance(r, list) and len(r) == 4 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in r)
+            and r[2] - r[0] >= 0.1 and r[3] - r[1] >= 0.1):
+        out['roi'] = [float(v) for v in r]
+        used['roi'] = out['roi']
+    if used:
+        out['point'] = used   # 어떤 항목을 지점 값으로 썼는지
+    return out
+
+
 def fetch_rules(http: httpx.Client, obs_id: int) -> dict | None:
-    """그 관측에 걸린 규칙. 없거나(404) 받지 못하면 None — 품질 결과만 보낸다."""
+    """그 관측에 걸린 규칙과 지점 품질 기준. 받지 못하면(404 등) None — 기본 기준으로 품질만 본다.
+    규칙이 없어도 지점 품질 기준은 쓰므로 그대로 돌려준다(규칙 판독은 rules 가 있을 때만)."""
     try:
         r = http.get(f'{INSPECTION_URL}/internal/observations/{obs_id}/rules')
         if r.status_code != 200:
             return None
         spec = r.json()
-        return spec if isinstance(spec, dict) and spec.get('rules') else None
+        return spec if isinstance(spec, dict) else None
     except Exception as e:  # noqa: BLE001
         log.info('observation %s: 규칙을 받지 못함(%s) - 품질 결과만 보낸다', obs_id, e)
         return None
@@ -146,9 +168,9 @@ def process_one(conn, http: httpx.Client) -> bool:
     try:
         r = http.get(f'{INSPECTION_URL}/internal/observations/{obs_id}/image')
         r.raise_for_status()
-        result = analyze(r.content, load_criteria(conn))
         spec = fetch_rules(http, obs_id)
-        if spec:
+        result = analyze(r.content, with_point_quality(load_criteria(conn), spec))
+        if spec and spec.get('rules'):
             # 너무 어둡거나 밝은 사진은 판독하지 않고 모든 규칙을 UNKNOWN 으로 낸다(흐림만으로는 건너뛰지 않는다)
             result['results'] = check_rules(r.content, spec, 'RETAKE' if result['exposureBad'] else 'OK',
                                             skip_on_retake=True)

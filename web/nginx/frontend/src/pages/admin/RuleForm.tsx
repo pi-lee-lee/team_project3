@@ -54,14 +54,14 @@ export default function RuleForm() {
   const checker = checkers.data?.find((c) => c.kind === kind);
   const props = useMemo(() => Object.entries(checker?.paramsSchema?.properties ?? {}), [checker]);
 
-  /** 판독기 종류를 바꾸면 그 종류의 기본값과 등급 예시로 채운다 */
+  /** 판독기 종류를 바꾸면 그 종류의 기본값과 등급 예시로 채운다(새 규칙에 권하는 값 formDefault 가 있으면 그것) */
   const chooseKind = (k: string) => {
     const c = checkers.data?.find((x) => x.kind === k);
     setKind(k);
     if (!c) return;
     const p: Record<string, unknown> = {}, t: Record<string, string> = {};
     Object.entries(c.paramsSchema?.properties ?? {}).forEach(([key, sp]) => {
-      if (isJsonProp(sp)) t[key] = pretty(sp.default); else p[key] = sp.default ?? (sp.type === 'boolean' ? false : '');
+      if (isJsonProp(sp)) t[key] = pretty(sp.default); else p[key] = sp.formDefault ?? sp.default ?? (sp.type === 'boolean' ? false : '');
     });
     setParams(p); setParamText(t); setGrading(pretty(gradingExample(c)));
   };
