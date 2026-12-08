@@ -288,7 +288,7 @@ export type LaunchMode = 'APPROVAL' | 'AUTO';
 
 /** 판독기 종류(analysis-service GET /checkers). paramsSchema 로 규칙 입력 폼을 그린다 */
 export interface SchemaProp {
-  type?: string; title?: string; description?: string; default?: unknown; enum?: unknown[];
+  type?: string; title?: string; description?: string; default?: unknown; formDefault?: unknown; enum?: unknown[];
   minimum?: number; maximum?: number;
 }
 export interface CheckerInfo {

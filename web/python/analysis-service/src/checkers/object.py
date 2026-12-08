@@ -1,10 +1,13 @@
 """OBJECT: 물체 유무·위치.
 
-detector 'color'(지금 구현): 지정한 색의 가장 큰 덩어리를 물체로 본다. 사진 전체에서 찾고 영역은 판정에만 쓴다.
-detector 'model': 학습한 인식 모델(yolo.py, ONNX)로 찾는다. className(쉼표로 여러 개, 비우면 모든 클래스)에서 excludeClasses 를 뺀
+detector 'model'(규칙 화면이 새 규칙에 채우는 값 — formDefault: 모델 fire_v1 · 클래스 fire_extinguisher): 학습한 인식 모델(yolo.py, ONNX)로 찾는다. className(쉼표로 여러 개, 비우면 모든 클래스)에서 excludeClasses 를 뺀
   클래스 가운데 신뢰도 · 크기 기준을 넘는 상자 하나를 쓴다. 기대 영역이 있으면 영역 안의 것을 먼저 고른다
   (expect ABSENT: 영역 안에 하나라도 있으면 PRESENT). 모델 파일이 없거나 onnxruntime 이 없으면 그 규칙만 '판독기 오류(UNKNOWN)'.
   모델: fire_v1(직접 학습한 소화기) · coco_v8n(일반 물체 80종 — 비상구 앞 통로 물건처럼 '무엇이든 있으면 안 됨'에 쓴다)
+detector 'color'(모델이 없던 때의 방식): 지정한 색의 가장 큰 덩어리를 물체로 본다. 사진 전체에서 찾고 영역은 판정에만 쓴다.
+  빨간 것이면 무엇이든 잡는다(소화기를 치운 받침대도 '있음') — 소화기에는 쓰지 않는다.
+  판독할 때 빈 항목은 default 로 채우므로(with_defaults) default 는 예전 값(color · 빈 모델 · 빈 클래스)을 그대로 둔다 —
+  바꾸면 클래스를 적지 않은 비상구 앞 coco_v8n 규칙까지 소화기만 찾게 된다. 화면에 채우는 값은 formDefault 로 따로 준다.
 못 찾음 자체가 값이다: expect PRESENT → IN_REGION / OUT_OF_REGION / MISSING, expect ABSENT → ABSENT / PRESENT.
 """
 from __future__ import annotations
@@ -24,15 +27,15 @@ class ObjectChecker:
             'expect': {'type': 'string', 'title': '기대 상태(PRESENT: 있어야 함, ABSENT: 없어야 함)',
                        'enum': ['PRESENT', 'ABSENT'], 'default': 'PRESENT'},
             'detector': {'type': 'string', 'title': '찾는 방식(color: 색 덩어리, model: 학습한 인식 모델)',
-                         'enum': ['color', 'model'], 'default': 'color'},
+                         'enum': ['color', 'model'], 'default': 'color', 'formDefault': 'model'},
             'color': hsv_schema('물체 색 범위(color 방식)', RED),
             'minAreaRatio': {'type': 'number', 'title': '물체로 인정하는 최소 면적(사진 넓이 대비 비율)', 'default': 0.003,
                              'minimum': 0, 'maximum': 1},
             'minConfidence': {'type': 'number', 'title': '찾았다고 보는 최소 신뢰도(0~1)', 'default': 0.4,
                               'minimum': 0, 'maximum': 1},
-            'model': {'type': 'string', 'title': '인식 모델 이름(model 방식, 예: fire_v1)', 'default': ''},
+            'model': {'type': 'string', 'title': '인식 모델 이름(model 방식: fire_v1 소화기 · coco_v8n 일반 물체)', 'default': '', 'formDefault': 'fire_v1'},
             'className': {'type': 'string', 'title': '찾을 클래스 이름(model 방식, 예: fire_extinguisher. 쉼표로 여러 개, 비우면 모든 클래스)',
-                          'default': ''},
+                          'default': '', 'formDefault': 'fire_extinguisher'},
             'excludeClasses': {'type': 'string', 'title': '빼는 클래스 이름(model 방식, 쉼표로 여러 개, 예: person)', 'default': ''},
         },
     }

@@ -403,6 +403,8 @@ ros2 launch nav2_bringup rviz_launch.py
    | P2 | 비상구 앞 통로 | OBJECT `detector: model`, 모델 `coco_v8n`, `expect: ABSENT`, 사람 빼기 | 사진 전체 | 물건 없음 정상 · 있음 경고 |
    | P3 | 압력계 사진 판(초록 0~0.6 · 노랑 0.6~0.8 · 빨강 0.8~1.0 MPa) | GAUGE `style: zone` | 사진 전체 | 0.6 미만 정상 · 0.6 이상 경고(비상 없음 — 비상은 화재만) |
 
+   OBJECT 를 고르면 찾는 방식은 `model`, 모델 `fire_v1`, 클래스 `fire_extinguisher`(소화기)로 채워진다. 비상구 앞 통로처럼 일반 물체를 볼 때는 모델을 `coco_v8n` 으로 바꾸고 클래스를 비운다. `color`(가장 큰 빨간 덩어리)는 모델이 없던 때의 방식이라 소화기를 치운 빨간 받침대도 '있음'으로 본다 — 소화기에는 쓰지 않는다.
+
 2. 대상을 바꾼다: `docker compose exec sim /sim/tools/target.sh gauge normal|warning|danger` · `lamp red` · `extinguisher remove` (되돌리기 `reset`, 소화기를 다시 무작위로 `extinguisher random`). 압력계 사진은 `ros/sim/src/worlds/demo_images.py` 가 만든다(정상 0.35 · 주의 0.70 · 위험 0.90 MPa).
 3. user1 로 점검을 실행한다. 사진이 분석되면 관측 상세에 규칙별 등급이 나오고(압력계는 "읽은 값 0.70 MPa · 주의 구간(노랑)"처럼), 경고·비상이면 "경고" 메뉴와 대시보드에 뜬다.
 4. 대상을 되돌리고 다시 점검하면 경고가 스스로 풀린다.
