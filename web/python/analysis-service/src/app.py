@@ -121,15 +121,23 @@ def check_rules(jpeg: bytes, spec: dict, verdict: str, skip_on_retake: bool) -> 
 
 
 def with_point_quality(c: dict, spec: dict | None) -> dict:
-    """기본 기준 위에 그 지점의 품질 기준(spec["quality"]: minBrightness · maxBrightness · minSharpness, 값이 있는 것만)을 덮어쓴다.
-    무늬가 적은 장면처럼 기본 기준으로는 늘 '흐림'으로 잘못 뜨는 지점만 따로 정한다. 관심 영역(roi)은 기본값 그대로."""
+    """기본 기준 위에 그 지점의 품질 기준(spec["quality"]: minBrightness · maxBrightness · minSharpness · roi, 값이 있는 것만)을 덮어쓴다.
+    roi(관심 영역 [왼쪽, 위, 오른쪽, 아래], 사진 비율)는 밝기 · 선명도를 잴 부분 — 지점마다 대상이 찍히는 자리로 맞추면
+    대상과 상관없는 민무늬 벽 · 바닥 때문에 '흐림'으로 잘못 뜨지 않는다. 모양이 틀린 roi 는 버리고 기본값을 쓴다."""
     q = (spec or {}).get('quality') or {}
     out = dict(c)
+    used = {}
     for k in ('minBrightness', 'maxBrightness', 'minSharpness'):
         if isinstance(q.get(k), (int, float)):
             out[k] = float(q[k])
-    if q:
-        out['point'] = {k: q[k] for k in q if k in ('minBrightness', 'maxBrightness', 'minSharpness')}   # 어떤 항목을 지점 값으로 썼는지
+            used[k] = q[k]
+    r = q.get('roi')
+    if (isinstance(r, list) and len(r) == 4 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in r)
+            and r[2] - r[0] >= 0.1 and r[3] - r[1] >= 0.1):
+        out['roi'] = [float(v) for v in r]
+        used['roi'] = out['roi']
+    if used:
+        out['point'] = used   # 어떤 항목을 지점 값으로 썼는지
     return out
 
 

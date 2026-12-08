@@ -83,6 +83,8 @@ export interface Point {
   min_brightness?: number | null;
   max_brightness?: number | null;
   min_sharpness?: number | null;
+  /** 지점별 관심 영역 "[x0, y0, x1, y1]"(사진 비율) 또는 null(기본값) */
+  quality_roi?: string | null;
 }
 
 export type TaskStatus =
@@ -469,7 +471,7 @@ export interface Api {
   points(): Promise<Point[]>;
   adminPoints(): Promise<Point[]>;
   savePoint(p: { map: string; point_id?: number; code?: string; name: string; description?: string | null; x: number; y: number; yawDeg: number; active?: boolean; exitZone?: number[] | null;
-    quality?: { minBrightness: number | null; maxBrightness: number | null; minSharpness: number | null } }): Promise<Point>;
+    quality?: { minBrightness: number | null; maxBrightness: number | null; minSharpness: number | null; roi: number[] | null } }): Promise<Point>;
   pointHistory(id: number): Promise<{ point: Point; observations: Observation[] }>;
   // 작업
   tasks(group?: string): Promise<TaskRow[]>;

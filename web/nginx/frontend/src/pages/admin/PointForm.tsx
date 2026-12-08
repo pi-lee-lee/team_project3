@@ -6,10 +6,10 @@ import { MapPicker } from '../../MapPicker';
 import './admin.css';
 
 type Form = { map: string; code: string; name: string; description: string; x: string; y: string; yawDeg: string; active: boolean; exitZone: string;
-  minBrightness: string; maxBrightness: string; minSharpness: string };
+  minBrightness: string; maxBrightness: string; minSharpness: string; roi: string };
 // 새 지점은 위치를 비워 둔다(지도를 누르거나 숫자를 넣어야 저장할 수 있다)
 const empty: Form = { map: '', code: '', name: '', description: '', x: '', y: '', yawDeg: '0', active: true, exitZone: '',
-  minBrightness: '', maxBrightness: '', minSharpness: '' };
+  minBrightness: '', maxBrightness: '', minSharpness: '', roi: '' };
 /** 빈 칸은 null(기본 기준), 숫자가 아니면 undefined(저장 못 함) */
 const optNum = (v: string): number | null | undefined => (v.trim() === '' ? null : isNaN(Number(v)) ? undefined : Number(v));
 
@@ -19,6 +19,13 @@ function parseZone(text: string): number[] | null | undefined {
   if (!t) return null;
   const v = t.split(/[\s,]+/).map(Number);
   return v.length === 4 && v.every((n) => !isNaN(n)) ? v : undefined;
+}
+
+/** 관심 영역 칸: "왼쪽, 위, 오른쪽, 아래"(사진 비율 0~1) → 숫자 네 개. 비우면 null(기본 관심 영역), 모양이 틀리면 undefined */
+function parseRoi(text: string): number[] | null | undefined {
+  const v = parseZone(text);
+  if (!v) return v;
+  return v.every((n) => n >= 0 && n <= 1) && v[2] - v[0] >= 0.1 && v[3] - v[1] >= 0.1 ? v : undefined;
 }
 
 /** A3 지점 추가 · A3-1 지점 수정 */
@@ -44,6 +51,7 @@ export default function PointForm() {
       minBrightness: point.min_brightness == null ? '' : String(point.min_brightness),
       maxBrightness: point.max_brightness == null ? '' : String(point.max_brightness),
       minSharpness: point.min_sharpness == null ? '' : String(point.min_sharpness),
+      roi: (point.quality_roi ?? '').replace(/[\[\]]/g, ''),
     });
     setLoaded(true);
   }, [point, loaded]);
@@ -59,14 +67,16 @@ export default function PointForm() {
   const nums = [form.x, form.y, form.yawDeg];
   const zone = parseZone(form.exitZone);
   const quality = { minBrightness: optNum(form.minBrightness), maxBrightness: optNum(form.maxBrightness), minSharpness: optNum(form.minSharpness) };
-  const qualityOk = Object.values(quality).every((v) => v !== undefined);
+  const roi = parseRoi(form.roi);
+  const qualityOk = Object.values(quality).every((v) => v !== undefined) && roi !== undefined;
   const valid = !!form.map && !!form.code && !!form.name && nums.every((v) => v.trim() !== '' && !isNaN(Number(v))) && zone !== undefined && qualityOk;
 
   const save = () => act.run(async () => {
     await api.savePoint({
       point_id: pointId, map: form.map, code: form.code, name: form.name, description: form.description || null,
       x: Number(form.x), y: Number(form.y), yawDeg: Number(form.yawDeg), active: form.active, exitZone: zone ?? null,
-      quality: { minBrightness: quality.minBrightness ?? null, maxBrightness: quality.maxBrightness ?? null, minSharpness: quality.minSharpness ?? null },
+      quality: { minBrightness: quality.minBrightness ?? null, maxBrightness: quality.maxBrightness ?? null, minSharpness: quality.minSharpness ?? null,
+        roi: roi ?? null },
     });
     nav('/admin/points');
   });
@@ -124,11 +134,13 @@ export default function PointForm() {
 
       <Group header="사진 품질 기준 (이 지점만)"
         footer={<>비워 두면 관리자 '분석 기준'의 기본값을 씁니다. 무늬가 적은 장면(민무늬 벽 앞 표시등 등)은 제대로 찍혀도 선명도가 낮게 나와
-          '재촬영 후보'로 잘못 뜨므로, 그런 지점만 선명도 최소를 낮춥니다. 지점은 지도마다 따로라 시뮬레이션과 실물 기준이 섞이지 않습니다.</>}>
+          '재촬영 후보'로 잘못 뜨므로, 그런 지점만 선명도 최소를 낮춥니다. 관심 영역은 밝기 · 선명도를 잴 사진 부분(왼쪽, 위, 오른쪽, 아래 — 사진 비율 0~1)으로,
+          대상이 찍히는 자리로 맞추면 상관없는 벽 · 바닥 때문에 잘못 뜨지 않습니다(판독 결과와는 상관없습니다). 지점은 지도마다 따로라 시뮬레이션과 실물 기준이 섞이지 않습니다.</>}>
         <Field label="밝기 최소"><input value={form.minBrightness} placeholder="기본값" inputMode="decimal" onChange={(e) => set({ minBrightness: e.target.value })} /></Field>
         <Field label="밝기 최대"><input value={form.maxBrightness} placeholder="기본값" inputMode="decimal" onChange={(e) => set({ maxBrightness: e.target.value })} /></Field>
         <Field label="선명도 최소"><input value={form.minSharpness} placeholder="기본값" inputMode="decimal" onChange={(e) => set({ minSharpness: e.target.value })} /></Field>
-        {!qualityOk && <span className="cell muted">숫자를 넣거나 비워 두세요(밝기 0~255)</span>}
+        <Field label="관심 영역"><input value={form.roi} placeholder="기본값 · 예: 0.2, 0.3, 0.8, 0.9" onChange={(e) => set({ roi: e.target.value })} /></Field>
+        {!qualityOk && <span className="cell muted">숫자를 넣거나 비워 두세요(밝기 0~255, 관심 영역은 0~1 숫자 네 개 · 한 변 0.1 이상)</span>}
       </Group>
 
       <ErrorBox msg={act.error} />

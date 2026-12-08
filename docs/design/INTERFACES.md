@@ -195,7 +195,7 @@
 | --- | --- | --- | --- |
 | C1 `POST /jobs` (있음) | `{"observationId"}` | 202. 워커가 사진과 규칙을 inspection-service 에서 받아 판독하고 결과를 보낸다(S4) | 점검 사진 |
 | C2 `POST /check` (새로) | multipart: `image`(JPEG), `request` = `{"rules": [규칙…], "robotKind", "cameraFrame", "camera": {…}}` | `{"quality": {…}, "results": [결과…]}` (즉시) | 도착 후 재판독, 규칙 시험, 마커 · 대상 위치 재기 |
-| 관측 규칙 `GET /internal/observations/{id}/rules` | — | `{"robotKind", "cameraFrame", "camera", "rules": [규칙…], "quality": {"minBrightness"?, "maxBrightness"?, "minSharpness"?}}` | 분석 서비스가 사진마다 받아 간다. `quality` 는 그 지점의 품질 기준(값이 있는 것만, `inspection_point.min_brightness` 등) — 기본 기준(`analysis_criteria`) 위에 덮어써서 재촬영 후보를 가린다 |
+| 관측 규칙 `GET /internal/observations/{id}/rules` | — | `{"robotKind", "cameraFrame", "camera", "rules": [규칙…], "quality": {"minBrightness"?, "maxBrightness"?, "minSharpness"?, "roi"?}}` | 분석 서비스가 사진마다 받아 간다. `quality` 는 그 지점의 품질 기준(값이 있는 것만, `inspection_point.min_brightness` 등, `roi` = 관심 영역 `quality_roi` [x0, y0, x1, y1] 사진 비율) — 기본 기준(`analysis_criteria`) 위에 덮어써서 재촬영 후보를 가린다 |
 | C3 `GET /checkers` (새로) | — | `[{"kind", "version", "valueType": "number" \| "label", "paramsSchema": {JSON Schema}, "labels": […]}]` | 관리자 화면이 규칙 입력 폼을 이것으로 만든다 |
 
 - C1 의 워커는 `GET {inspection}/internal/observations/{id}/rules` 로 그 관측의 지점 · 로봇 종류에 맞는 규칙 목록을 받는다(4.3).

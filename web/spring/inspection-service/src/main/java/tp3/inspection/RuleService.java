@@ -194,6 +194,13 @@ public class RuleService {
             if (p.get("min_brightness") != null) q.put("minBrightness", ((Number) p.get("min_brightness")).doubleValue());
             if (p.get("max_brightness") != null) q.put("maxBrightness", ((Number) p.get("max_brightness")).doubleValue());
             if (p.get("min_sharpness") != null) q.put("minSharpness", ((Number) p.get("min_sharpness")).doubleValue());
+            if (p.get("quality_roi") != null) {
+                try {
+                    q.put("roi", om.readValue((String) p.get("quality_roi"), List.class));
+                } catch (Exception e) {
+                    // 모양이 틀린 값은 넘기지 않는다(기본 관심 영역)
+                }
+            }
         });
         m.put("quality", q);
         return m;
