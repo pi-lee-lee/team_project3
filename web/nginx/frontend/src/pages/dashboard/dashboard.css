@@ -89,9 +89,9 @@
 .dz-item.alert.red { background: color-mix(in srgb, var(--red) 9%, transparent); }
 .dz-item.alert.blue { background: color-mix(in srgb, var(--blue) 7%, transparent); }
 .dz-alert-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 7px; padding: 7px 14px; font-size: 13px; font-weight: 700; color: var(--dim); background: var(--panel2); border-bottom: 1px solid var(--line); }
-.dz-alert-group.field .dz-alert-head .icon { color: var(--orange); }
-.dz-alert-group.check .dz-alert-head .icon { color: var(--blue); }
-.dz-alert-group.system .dz-alert-head .icon { color: var(--red); }
+.dz-alert-group.g-field .dz-alert-head .icon { color: var(--orange); }
+.dz-alert-group.g-check .dz-alert-head .icon { color: var(--blue); }
+.dz-alert-group.g-system .dz-alert-head .icon { color: var(--red); }
 .dz-alert-head .count { margin-left: auto; font-weight: 700; color: var(--text); }
 .dz-kpi .k-value .check-ink { color: var(--blue); }
 .dz-kpi .k-value small.red-ink { color: var(--red); }

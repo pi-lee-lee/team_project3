@@ -246,7 +246,7 @@ function Alerts({ d, open }: PanelProps) {
         // 색: 로봇·서버 = 빨강, 재확인 = 파랑, 경고 = 주황(화재 등 비상은 빨강)
         const tone = (a: Alert) => (g === 'system' ? 'red' : g === 'check' ? 'blue' : a.severity === 'CRITICAL' ? 'red' : 'orange');
         return (
-          <div key={g} className={`dz-alert-group ${g}`}>
+          <div key={g} className={`dz-alert-group g-${g}`}>
             <div className="dz-alert-head"><Icon name={icon} size={16} />{label}<span className="count">{list.length}</span></div>
             {list.map((a) => (
               <button key={a.key} className={`dz-item alert ${tone(a)}`} onClick={() => open(a.ref)}>
