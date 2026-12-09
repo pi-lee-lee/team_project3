@@ -68,6 +68,11 @@ public interface RobotAdapter extends AutoCloseable {
 
     State state();
 
+    /** 전 방향 라이다의 최소 거리(m). 정보가 없으면 null, 최근 스캔에 유효한 반사점이 없으면 양의 무한대. */
+    default Double nearestObstacleM() {
+        return null;
+    }
+
     /** 데이터 종류 → VERIFIED(데이터 수신) / SUPPORTED(토픽 있음) / UNSUPPORTED(토픽 없음) / UNKNOWN. */
     Map<String, String> capabilities();
 

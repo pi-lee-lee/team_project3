@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * rosbridge(WebSocket JSON) 기반 어댑터. 시뮬레이션과 실제 TurtleBot3 가 같은 구현을 쓰고,
@@ -44,6 +45,11 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     private static final Logger log = LoggerFactory.getLogger(RosbridgeRobotAdapter.class);
     private static final List<String> DATA_KEYS = List.of("odom", "scan", "camera", "battery", "goalStatus", "bridge");
+    private static final long SCAN_MAX_AGE_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
+    private static final Pattern RESPONSE_GOAL_ID = Pattern.compile("[1-9][0-9]*-r[1-9][0-9]*");
+    private static final String SIM_STATUS_TOPIC = "/sim/command_status";
+
+    private record ScanClearance(WebSocket source, long receivedAtNanos, double nearestObstacleM) {}
 
     private final ObjectMapper om = new ObjectMapper();
     private final String code;
@@ -51,6 +57,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private final String videoUrl;
     private final boolean compressed;
     private final boolean renderOccupancy;
+    private final boolean mockLauncher;
     private final Map<String, String> topics = new HashMap<>();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final ScheduledExecutorService sched = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -83,6 +90,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private volatile double scanAngleInc;
     private volatile double scanRangeMin = 0.12;
     private volatile double scanRangeMax = 8.0;   // 라이다가 보내는 range_min·range_max 로 덮어쓴다
+    private volatile ScanClearance scanClearance;
     private volatile java.util.List<double[]> plan = java.util.List.of();
     private volatile java.util.List<double[]> scanMap = java.util.List.of();
     private volatile long scanMapAt;
@@ -96,6 +104,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     public RosbridgeRobotAdapter(String code, JsonNode config) {
         this.code = code;
+        this.mockLauncher = "mock".equals(config.path("launcher").textValue());
         this.renderOccupancy = "occupancy".equals(config.path("mapRendering").asText());
         this.url = config.path("rosbridgeUrl").asText();
         this.videoUrl = config.path("videoUrl").asText("");
@@ -120,12 +129,19 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         defaults.put("actuatorState", "/inspection/actuator_state");
         defaults.put("keepout", "/inspection/keepout");               // 금지구역 목록(목표 브리지가 비용 지도에 넣는다)
         defaults.put("simCommand", "/sim/command");                   // 시뮬레이션 전용: 시연 화면이 시뮬레이션 도구를 실행
-        defaults.put("simStatus", "/sim/command_status");
+        defaults.put("simStatus", SIM_STATUS_TOPIC);
         defaults.put("detection", "/patrol/detection");               // 로봇이 스스로 감지해 보내는 것(2.3)
         defaults.put("drivePlan", "/inspection/drive_plan");   // 제어기의 속도 명령과 예상 호(관제 지도의 "제어기 방향")
         defaults.put("scanMap", "/inspection/scan_map");   // 로봇 측에서 스캔 시각의 TF 로 지도 좌표로 바꾼 라이다 점
         topics.putAll(defaults);
         config.path("topics").fields().forEachRemaining(e -> topics.put(e.getKey(), e.getValue().asText()));
+        if (mockLauncher) {
+            // 사용자 토픽 설정을 읽은 뒤 덮어써 모의 명령이 실물 기구 토픽을 가리키지 못하게 한다.
+            topics.put("mockResponseGoal", "/inspection/mock/response_goal");
+            topics.put("actuator", "/inspection/mock/actuator");
+            topics.put("actuatorStatus", "/inspection/mock/actuator_status");
+            topics.put("actuatorState", "/inspection/mock/actuator_state");
+        }
     }
 
     // ------------------------------------------------------------- 연결
@@ -160,6 +176,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     @Override
     public void onOpen(WebSocket webSocket) {
+        this.topicList = null;
         this.ws = webSocket;
         log.info("[{}] rosbridge connected {}", code, url);
         webSocket.request(1);
@@ -188,6 +205,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             advertise("actuator", "std_msgs/msg/String");
             advertise("teleop", "geometry_msgs/msg/Twist");
             advertise("goal", "std_msgs/msg/String");
+            if (mockLauncher) advertise("mockResponseGoal", "std_msgs/msg/String");
             advertise("goalCancel", "std_msgs/msg/String");
             refreshTopicList();
         } catch (Exception e) {
@@ -251,7 +269,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             String text = buf.toString();
             buf.setLength(0);
             try {
-                handle(om.readTree(text));
+                handle(webSocket, om.readTree(text));
             } catch (Exception e) {
                 log.debug("[{}] bad message: {}", code, e.toString());
             }
@@ -274,7 +292,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     }
 
     // ------------------------------------------------------------- 수신 처리
-    private void handle(JsonNode n) {
+    private void handle(WebSocket source, JsonNode n) {
         String op = n.path("op").asText();
         if ("service_response".equals(op) && "topics".equals(n.path("id").asText())) {
             Set<String> s = ConcurrentHashMap.newKeySet();
@@ -382,18 +400,28 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
                 pose = new Pose(p.path("position").path("x").asDouble(), p.path("position").path("y").asDouble(), yaw);
             }
             case "scan" -> {
+                long receivedAtNanos = System.nanoTime();
                 front = frontMin(msg);
                 JsonNode rs = msg.path("ranges");
+                double rangeMin = msg.path("range_min").asDouble(Double.NaN);
+                double rangeMax = msg.path("range_max").asDouble(Double.NaN);
+                double nearest = Double.POSITIVE_INFINITY;
                 double[] arr = new double[rs.size()];
                 for (int i = 0; i < arr.length; i++) {
                     JsonNode r = rs.get(i);
-                    arr[i] = r == null || !r.isNumber() ? Double.NaN : r.asDouble();
+                    double distance = r == null || !r.isNumber() ? Double.NaN : r.asDouble();
+                    arr[i] = distance;
+                    if (Double.isFinite(distance) && rangeMin < distance && distance < rangeMax) {
+                        nearest = Math.min(nearest, distance);
+                    }
                 }
                 scanAngleMin = msg.path("angle_min").asDouble();
                 scanAngleInc = msg.path("angle_increment").asDouble();
                 scanRangeMin = msg.path("range_min").asDouble(scanRangeMin);
                 scanRangeMax = msg.path("range_max").asDouble(scanRangeMax);
                 scanRanges = arr;
+                scanClearance = rs.isArray() && Double.isFinite(rangeMin) && Double.isFinite(rangeMax) && rangeMin < rangeMax
+                        ? new ScanClearance(source, receivedAtNanos, nearest) : null;
             }
             case "battery" -> {
                 double pct = msg.path("percentage").asDouble(Double.NaN);
@@ -466,6 +494,9 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     @Override
     public void actuate(String commandId, String kind, int count, String paramsJson) {
+        if (!actuatorAllowed()) {
+            throw new UnsupportedOperationException("모의 기구 설정 또는 시뮬레이션 연결을 확인해야 합니다");
+        }
         ObjectNode data = om.createObjectNode().put("commandId", commandId).put("kind", kind).put("count", count);
         try {
             data.set("params", om.readTree(paramsJson == null ? "{}" : paramsJson));
@@ -483,7 +514,13 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     /** 3초 안에 상태를 받았을 때만 돌려준다(기구가 없거나 응답이 끊기면 null). */
     @Override
     public ActuatorState actuatorState() {
-        return System.currentTimeMillis() - actuatorStateAt < 3000 ? actuatorState : null;
+        return actuatorAllowed() && System.currentTimeMillis() - actuatorStateAt < 3000 ? actuatorState : null;
+    }
+
+    /** 모의 기구 설정이 없으면 확인된 시뮬레이션에서만 기본 기구 토픽으로 명령을 보낸다. */
+    private boolean actuatorAllowed() {
+        Set<String> tl = topicList;
+        return mockLauncher || (tl != null && tl.contains(SIM_STATUS_TOPIC));
     }
 
     @Override
@@ -601,6 +638,18 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     }
 
     @Override
+    public Double nearestObstacleM() {
+        ScanClearance scan = scanClearance;
+        WebSocket connection = ws;
+        if (closed || connection == null || connection.isInputClosed() || connection.isOutputClosed()
+                || scan == null || scan.source() != connection
+                || System.nanoTime() - scan.receivedAtNanos() > SCAN_MAX_AGE_NANOS) {
+            return null;
+        }
+        return scan.nearestObstacleM();
+    }
+
+    @Override
     public Map<String, String> capabilities() {
         Map<String, String> caps = new LinkedHashMap<>();
         long now = System.currentTimeMillis();
@@ -642,7 +691,8 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
                 z.add(v);
             }
         }
-        publishString("goal", data.toString());
+        String topicKey = mockLauncher && RESPONSE_GOAL_ID.matcher(goalId).matches() ? "mockResponseGoal" : "goal";
+        publishString(topicKey, data.toString());
     }
 
     @Override

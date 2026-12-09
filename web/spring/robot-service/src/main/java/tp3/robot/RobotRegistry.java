@@ -31,9 +31,9 @@ public class RobotRegistry {
     private final Map<Long, String> maps = new ConcurrentHashMap<>();
     private final Map<Long, Boolean> physicalByRobot = new ConcurrentHashMap<>();
 
-    /** 실물 여부를 확인할 수 없으면 서버 자동 회전을 허용하지 않는다. */
-    public boolean autoTurnAllowed(long robotId) {
-        return Boolean.FALSE.equals(physicalByRobot.get(robotId));
+    /** physical이 불리언 true일 때만 서버 자동 회전 전과 도중에 라이다를 확인한다. */
+    public boolean checkBeforeTurn(long robotId) {
+        return Boolean.TRUE.equals(physicalByRobot.get(robotId));
     }
 
     record MappedAdapter(RobotAdapter adapter, String map) {}

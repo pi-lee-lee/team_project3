@@ -2,6 +2,7 @@
 
 서버와의 약속(모두 std_msgs/String, JSON):
   /inspection/goal          ← {"goalId": "...", "x": 1.0, "y": 0.0, "yaw": 0.0}   (지도 좌표, yaw 는 rad)
+  /inspection/mock/response_goal ← 같은 형식의 Waffle Pi 모의 출동 목표 (`launcher:=mock`에서만 수락)
   /inspection/goal_cancel   ← {"goalId": "..."}  ("*" 이면 전부 취소)
   /inspection/goal_status   → {"goalId", "state": ACTIVE|SUCCEEDED|ABORTED|CANCELED, "code", "reason",
                                "detoured", "recoveries", "plannedLength", "traveled"}
@@ -105,6 +106,7 @@ SHADOW_STEP = 0.05
 SHADOW_DEPTH = 0.3        # 보인 면에서 뒤로(면에 수직으로) 채우는 깊이(m) = 장애물의 몸통으로 보는 두께. 지도의 벽을 만나면 거기서 멈춘다
 SHADOW_GOAL_CLEAR = 0.45  # 목표(계획 경로의 끝) 둘레 이 안은 뒤쪽 표시를 찍지 않는다(목표가 충돌 구역이 되면 계획이 거부된다)
 PHYSICAL = os.environ.get('ROBOT_PLATFORM') == 'waffle_pi_jazzy'
+MOCK_RESPONSE = PHYSICAL and os.environ.get('WAFFLE_LAUNCHER') == 'mock'
 STAMPED = PHYSICAL or os.environ.get('CMD_VEL_STAMPED', '1') != '0'
 MODE = 'nav' if PHYSICAL else os.environ.get('SIM_MODE', 'nav')
 
@@ -153,6 +155,8 @@ class Bridge(Node):
         if not PHYSICAL:
             self.init_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
         self.create_subscription(String, '/inspection/goal', self.on_goal, 10)
+        if PHYSICAL:
+            self.create_subscription(String, '/inspection/mock/response_goal', self.on_mock_response_goal, 10)
         self.create_subscription(String, '/inspection/goal_cancel', self.on_cancel, 10)
         self.create_subscription(Odometry, '/odom', self.on_odom, 10)
         self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self.on_amcl, 10)
@@ -740,11 +744,14 @@ class Bridge(Node):
         p.pose.orientation.z, p.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         return p
 
-    def physical_goal_error(self, goal):
+    def physical_goal_error(self, goal, mock_response=False):
         goal_id = goal['goalId']
-        # MissionService의 일반 점검 목표는 <작업 ID>-<지점 순번> 형식이다.
-        if not (goal_id.startswith('manual-') or re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*', goal_id)):
-            return '실기에서는 관제 지도 목표와 일반 점검 목표만 받습니다'
+        # 일반 점검은 <작업>-<순번>, 모의 출동은 <작업>-r<순번> 형식이다.
+        if mock_response:
+            if not MOCK_RESPONSE or not re.fullmatch(r'[1-9][0-9]*-r[1-9][0-9]*', goal_id):
+                return '모의 출동은 launcher:=mock에서 출동 목표만 받습니다'
+        elif not (goal_id.startswith('manual-') or re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*', goal_id)):
+            return '이 경로는 관제 지도 목표와 일반 점검 목표만 받습니다. 모의 출동은 전용 경로를 사용하세요'
         m = self.map_msg
         if m is None or self.current_map_tf() is None:
             return '지도 또는 현재 위치 없음: RViz에서 초기 위치를 지정하세요'
@@ -759,7 +766,13 @@ class Bridge(Node):
             return '벽이나 미확인 영역입니다. 빈 바닥을 선택하세요'
         return None
 
+    def on_mock_response_goal(self, msg):
+        self.accept_goal(msg, mock_response=True)
+
     def on_goal(self, msg):
+        self.accept_goal(msg, mock_response=False)
+
+    def accept_goal(self, msg, *, mock_response):
         try:
             d = json.loads(msg.data)
             g = {'goalId': str(d['goalId']), 'x': float(d['x']), 'y': float(d['y']), 'yaw': float(d.get('yaw', 0.0))}
@@ -770,14 +783,16 @@ class Bridge(Node):
         except (ValueError, KeyError, TypeError) as e:
             self.get_logger().warn(f'invalid goal: {e}')
             return
-        if self.goal and self.goal['goalId'] == g['goalId']:
+        if (self.goal and self.goal['goalId'] == g['goalId']
+                and (not PHYSICAL or self.goal.get('mock_response', False) == mock_response)):
             self.report(self.goal, 'ACTIVE')       # 같은 목표 재전송: 새로 시작하지 않는다
             return
         if PHYSICAL:
-            problem = self.physical_goal_error(g)
+            problem = self.physical_goal_error(g, mock_response=mock_response)
             if problem:
                 self.report(g, 'ABORTED', 'PREFLIGHT_FAILED', problem)
                 return
+            g['mock_response'] = mock_response
         if self.goal:
             old = self.goal
             old['preempted'] = True

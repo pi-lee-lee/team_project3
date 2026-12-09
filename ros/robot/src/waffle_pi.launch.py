@@ -5,7 +5,7 @@ import sys
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, SetEnvironmentVariable
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, LaunchConfigurationEquals
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -34,6 +34,8 @@ def generate_launch_description():
                               description='Pi의 camera_ros 작업공간 setup.bash'),
         DeclareLaunchArgument('start_video', default_value=LaunchConfiguration('start_camera'),
                               description='영상 서버를 별도로 켜거나 끌 때 지정'),
+        DeclareLaunchArgument('launcher', default_value='none', choices=['none', 'mock'],
+                              description='none: 기구 없음, mock: 실물 기구 없이 출동과 투척 결과 모의 시험'),
         SetEnvironmentVariable('TURTLEBOT3_MODEL', 'waffle_pi'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(tb3 / 'launch' / 'robot.launch.py')),
@@ -44,8 +46,16 @@ def generate_launch_description():
                               'params_file': params, 'use_sim_time': 'false',
                               'slam': 'False', 'autostart': 'true'}.items()),
         ExecuteProcess(cmd=[sys.executable, str(src / 'nav2_goal_bridge.py')],
-                       additional_env={'ROBOT_PLATFORM': 'waffle_pi_jazzy'}, output='screen'),
+                       additional_env={'ROBOT_PLATFORM': 'waffle_pi_jazzy',
+                                       'WAFFLE_LAUNCHER': LaunchConfiguration('launcher')}, output='screen'),
         ExecuteProcess(cmd=[sys.executable, str(src / 'cmd_vel_watchdog.py')], output='screen'),
+        ExecuteProcess(
+            cmd=[sys.executable, str(src / 'mock_launcher.py'), '--ros-args',
+                 '-r', '/inspection/actuator:=/inspection/mock/actuator',
+                 '-r', '/inspection/actuator_status:=/inspection/mock/actuator_status',
+                 '-r', '/inspection/actuator_state:=/inspection/mock/actuator_state',
+                 '-r', '/inspection/actuator_mock:=/inspection/mock/control'],
+            condition=LaunchConfigurationEquals('launcher', 'mock'), output='screen'),
         Node(package='rosbridge_server', executable='rosbridge_websocket', output='screen',
              parameters=[{'port': 9090}]),
         Node(package='rosapi', executable='rosapi_node', output='screen'),
