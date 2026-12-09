@@ -348,8 +348,10 @@ function Incidents({ d, open }: PanelProps) {
 
 // ------------------------------------------------------------------ 점검 지점 현황
 function Points({ d, open }: PanelProps) {
-  const pts = d.overview?.points ?? [];
-  if (!pts.length) return <Empty>점검 지점이 없습니다</Empty>;
+  // 위에서 고른 로봇의 지도(config.map)에 있는 지점만: tb3-sim → 시뮬레이션 P1~P3, waffle-pi → 실물 W1~W3
+  const map = d.robots.find((r) => r.robotId === d.robotId)?.map;
+  const pts = (d.overview?.points ?? []).filter((p) => !!map?.trim() && p.map === map);
+  if (!pts.length) return <Empty>이 로봇의 점검 지점이 없습니다</Empty>;
   return (
     <div className="dz-list scroll">
       {pts.map((p) => {
@@ -404,7 +406,7 @@ export const PANELS: Record<string, PanelDef> = {
   alerts: { title: '경고', icon: 'bell.fill', Body: Alerts, extra: (d) => (d.alerts.length ? <Pill tone={d.alerts.some((a) => a.severity === 'CRITICAL') ? 'red' : 'orange'}>{d.alerts.length}</Pill> : null) },
   events: { title: '최근 이벤트', icon: 'list.bullet', Body: Events },
   queue: { title: '진행 · 대기 작업', icon: 'checklist', Body: Queue, extra: (d) => <span className="dim">진행 {d.activeTasks.length} · 대기 {d.backlog?.total ?? 0}</span> },
-  points: { title: '점검 지점 현황', icon: 'mappin.and.ellipse', Body: Points },
+  points: { title: '점검 지점 현황', icon: 'mappin.and.ellipse', Body: Points, extra: (d) => <RobotTabs d={d} /> },
   incidents: { title: '사건 (화재 · 열원 확인)', icon: 'flame.fill', Body: Incidents,
     extra: (d) => (d.incidents.length ? <Pill tone={d.incidents.some((i) => i.type !== 'HEAT') ? 'red' : 'orange'}>{d.incidents.length}</Pill> : <span className="dim">없음</span>) },
   schedules: { title: '예정된 점검', icon: 'calendar.badge.clock', Body: Schedules },
