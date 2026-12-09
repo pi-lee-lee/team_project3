@@ -4,15 +4,16 @@
 //
 //   col · row = 왼쪽 위 칸(1부터), w · h = 차지하는 칸 수
 //
-//    1      7              14         18       24
-//  1 ┌──────────────── 요약 타일 ────────────────┐
-//  3 ├──────┬──────────────┬──────────┬─────────┤
-//    │ 로봇  │              │ 카메라    │         │
-//  6 ├──────┤    지도       ├──────────┤  경고    │
-//    │ 진행  │              │ 점검 지점  │         │
-//  9 │ 대기  ├────────────┬─┴──────────┼─────────┤
-//    │ 작업  │ 사건(화재)  │ 예정된 점검  │ 이벤트   │
-// 12 └──────┴────────────┴────────────┴─────────┘
+//    1       8      12            19       24
+//  1 ┌──────────────── 요약 타일 ────────────────┐   경고 · 재확인 · 로봇·서버 칸이 맨 왼쪽
+//  3 ├───────┬──────┬─────────────┬────────┤
+//    │       │ 카메라 │             │ 로봇    │
+//    │ 경고   ├──────┤    지도      │        │
+//  6 │       │ 점검   │             ├────────┤
+//  8 ├───────┤ 지점   │             │ 진행    │
+//  9 │ 최근   ├──────┴──┬──────────┤ 대기    │
+//    │ 이벤트 │ 사건(화재) │ 예정된 점검 │ 작업    │
+// 12 └───────┴─────────┴──────────┴────────┘
 export interface Slot { panel: string; col: number; row: number; w: number; h: number }
 
 export const COLS = 24;
@@ -20,13 +21,13 @@ export const ROWS = 12;
 
 export const LAYOUT: Slot[] = [
   { panel: 'kpi', col: 1, row: 1, w: 24, h: 2 },
-  { panel: 'robots', col: 1, row: 3, w: 6, h: 3 },
-  { panel: 'queue', col: 1, row: 6, w: 6, h: 7 },
-  { panel: 'map', col: 7, row: 3, w: 7, h: 7 },
-  { panel: 'camera', col: 14, row: 3, w: 4, h: 3 },
-  { panel: 'points', col: 14, row: 6, w: 4, h: 4 },
-  { panel: 'incidents', col: 7, row: 10, w: 6, h: 3 },
-  { panel: 'schedules', col: 13, row: 10, w: 5, h: 3 },
-  { panel: 'alerts', col: 18, row: 3, w: 7, h: 5 },
-  { panel: 'events', col: 18, row: 8, w: 7, h: 5 },
+  { panel: 'alerts', col: 1, row: 3, w: 7, h: 5 },
+  { panel: 'events', col: 1, row: 8, w: 7, h: 5 },
+  { panel: 'camera', col: 8, row: 3, w: 4, h: 3 },
+  { panel: 'points', col: 8, row: 6, w: 4, h: 4 },
+  { panel: 'map', col: 12, row: 3, w: 7, h: 7 },
+  { panel: 'incidents', col: 8, row: 10, w: 6, h: 3 },
+  { panel: 'schedules', col: 14, row: 10, w: 5, h: 3 },
+  { panel: 'robots', col: 19, row: 3, w: 6, h: 3 },
+  { panel: 'queue', col: 19, row: 6, w: 6, h: 7 },
 ];

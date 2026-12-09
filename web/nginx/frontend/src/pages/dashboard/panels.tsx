@@ -34,20 +34,24 @@ export const TaskPill = ({ status }: { status: string }) => <Pill tone={TASK_TON
 // ------------------------------------------------------------------ 요약 타일
 function Kpi({ d, open }: PanelProps) {
   const t = d.overview?.today;
-  const online = d.robots.filter((r) => r.enabled && r.connected).length;
-  const enabled = d.robots.filter((r) => r.enabled).length;
   const queued = d.backlog?.total ?? 0;
   const critical = d.alerts.filter((a) => a.severity === 'CRITICAL').length;
   const n = { field: 0, check: 0, system: 0 };
   d.alerts.forEach((a) => { n[a.group] += 1; });
   const tiles: { label: string; value: ReactNode; sub?: string; tone?: string; icon: string; ref?: Ref }[] = [
-    { label: '경고 · 재확인 · 시스템', value: <>{n.field}<small className="check-ink"> · {n.check}</small><small className="red-ink"> · {n.system}</small></>,
-      sub: critical ? `비상 ${critical}건` : '비상 없음', tone: critical ? 'red' : n.field ? 'orange' : n.check ? 'blue' : 'green', icon: 'bell.fill' },
-    { label: '로봇 연결', value: <>{online}<small>/{enabled}</small></>, sub: enabled - online ? `${enabled - online}대 끊김` : '모두 연결됨', tone: enabled - online ? 'red' : 'green', icon: 'cpu', ref: d.robotId ? { kind: 'robot', id: d.robotId } : undefined },
-    { label: '진행 중 작업', value: d.activeTasks.length, sub: '지금 수행 중', tone: 'blue', icon: 'play.fill', ref: { kind: 'tasks', group: 'active' } },
-    { label: '대기 중 예약', value: queued, sub: queued ? '로봇이 비면 이어서 실행' : '밀린 예약 없음', tone: queued ? 'orange' : 'gray', icon: 'hourglass' },
-    { label: '오늘 완료', value: t?.tasks.completed ?? '-', sub: `오늘 요청 ${t?.tasks.total ?? '-'}건`, tone: 'green', icon: 'checkmark.circle.fill', ref: { kind: 'tasks', group: 'done' } },
-    { label: '오늘 실패·중단', value: t?.tasks.failed ?? '-', sub: `취소 ${t?.tasks.cancelled ?? '-'}건`, tone: t?.tasks.failed ? 'red' : 'gray', icon: 'xmark.circle.fill', ref: { kind: 'tasks', group: 'failed' } },
+    // 경고 세 묶음은 칸을 나눠 맨 왼쪽에 둔다 — 바로 아래가 경고창이다
+    { label: '경고', value: n.field, sub: critical ? `비상 ${critical}건` : '비상 없음',
+      tone: critical ? 'red' : n.field ? 'orange' : 'green', icon: 'exclamationmark.triangle.fill' },
+    { label: '재확인', value: <span className={n.check ? 'check-ink' : ''}>{n.check}</span>, sub: n.check ? '다시 찍어 볼 지점' : '다시 볼 지점 없음',
+      tone: n.check ? 'blue' : 'green', icon: 'photo' },
+    { label: '로봇 · 서버', value: n.system, sub: n.system ? '연결 · 작업 문제' : '이상 없음',
+      tone: n.system ? 'red' : 'green', icon: 'cpu' },
+    { label: '작업 진행 · 대기', value: <>{d.activeTasks.length}<small> · {queued}</small></>,
+      sub: queued ? '대기는 로봇이 비면 이어서 실행' : '밀린 예약 없음', tone: d.activeTasks.length ? 'blue' : queued ? 'orange' : 'gray', icon: 'play.fill',
+      ref: { kind: 'tasks', group: 'active' } },
+    { label: '오늘 완료 · 실패', value: <>{t?.tasks.completed ?? '-'}<small className={t?.tasks.failed ? 'red-ink' : ''}> · {t?.tasks.failed ?? '-'}</small></>,
+      sub: `오늘 요청 ${t?.tasks.total ?? '-'}건 · 취소 ${t?.tasks.cancelled ?? '-'}건`, tone: t?.tasks.failed ? 'red' : 'green', icon: 'checkmark.circle.fill',
+      ref: { kind: 'tasks', group: t?.tasks.failed ? 'failed' : 'done' } },
     { label: '판정 대기', value: t?.observations.unreviewed ?? '-', sub: `오늘 촬영 ${t?.observations.total ?? '-'}건`, tone: t?.observations.unreviewed ? 'blue' : 'gray', icon: 'eye' },
     { label: '오늘 이상 · 확인 불가', value: <>{t?.observations.abnormal ?? '-'}<small> · {t?.observations.unable ?? '-'}</small></>, sub: `정상 ${t?.observations.normal ?? '-'}건`, tone: t?.observations.abnormal || t?.observations.unable ? 'orange' : 'gray', icon: 'exclamationmark.triangle.fill' },   // 이상 판정도 경고 색(빨강은 비상 = 화재만)
   ];
@@ -350,12 +354,15 @@ function Points({ d, open }: PanelProps) {
     <div className="dz-list scroll">
       {pts.map((p) => {
         const st = pointState(p);
+        // 지금 로봇이 가고 있는(또는 찍고 있는) 지점: 지도 표시와 함께 깜빡인다
+        const going = d.robots.find((r) => r.connected && r.mission?.currentPointId === p.point_id);
         return (
-          <button key={p.point_id} className="dz-item" onClick={() => open({ kind: 'point', id: p.point_id })}>
+          <button key={p.point_id} className={`dz-item ${going ? 'going' : ''}`} onClick={() => open({ kind: 'point', id: p.point_id })}>
             <span className={`dz-code pt-${st}`}>{p.code}</span>
             <span className="grow">
               <b>{p.name}</b>
-              <span className="line dim">{p.captured_at ? `최근 점검 ${ago(p.captured_at)} · ${fmtTime(p.captured_at)}` : '점검 기록 없음'}</span>
+              {going ? <span className="line going-tag"><Icon name="location.fill" size={14} />{going.code} 가는 중</span>
+                : <span className="line dim">{p.captured_at ? `최근 점검 ${ago(p.captured_at)} · ${fmtTime(p.captured_at)}` : '점검 기록 없음'}</span>}
             </span>
             <Pill tone={`pt-${st}`}>{POINT_STATE_TEXT[st]}</Pill>
           </button>

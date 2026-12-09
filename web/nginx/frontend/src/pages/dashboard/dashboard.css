@@ -61,7 +61,7 @@
 .dz .dz-tabs button.on { color: #fff; background: var(--blue); }
 
 /* ---------------------------------------------------------------- 요약 타일 */
-.dz-kpis { height: 100%; display: grid; grid-template-columns: repeat(8, 1fr); gap: 12px; }
+.dz-kpis { height: 100%; display: grid; grid-template-columns: repeat(7, 1fr); gap: 12px; }
 .dz button.dz-kpi { display: flex; flex-direction: column; justify-content: space-between; padding: 14px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; border-top: 3px solid var(--tone, var(--line)); }
 .dz button.dz-kpi:not(:disabled):hover { background: var(--panel2); }
 .dz-kpi .k-label { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; color: var(--dim); }
@@ -93,7 +93,7 @@
 .dz-alert-group.check .dz-alert-head .icon { color: var(--blue); }
 .dz-alert-group.system .dz-alert-head .icon { color: var(--red); }
 .dz-alert-head .count { margin-left: auto; font-weight: 700; color: var(--text); }
-.dz-kpi .k-value small.check-ink { color: var(--blue); }
+.dz-kpi .k-value .check-ink { color: var(--blue); }
 .dz-kpi .k-value small.red-ink { color: var(--red); }
 .dz-list.tight .dz-item { padding: 8px 14px; gap: 10px; font-size: 14px; }
 .dz-code { flex: none; min-width: 42px; height: 42px; padding: 0 8px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; color: var(--tone); background: color-mix(in srgb, var(--tone) 18%, transparent); }
@@ -111,7 +111,12 @@
 .dz-pin.pt-none, .dz-pin.none { --tone: var(--gray); } .dz-pin.ok { --tone: #1faa59; } .dz-pin.bad { --tone: #e5352b; }
 .dz-pin.warn { --tone: #f08c00; } .dz-pin.wait { --tone: #1f7ae0; }
 .dz-pin.bad { animation: dz-pulse 1.2s ease-in-out infinite; }
-.dz-pin.current { box-shadow: 0 0 0 4px rgba(59, 155, 255, .55), 0 0 0 9px rgba(59, 155, 255, .22); }
+.dz-pin.current { box-shadow: 0 0 0 4px rgba(59, 155, 255, .55), 0 0 0 9px rgba(59, 155, 255, .22); animation: dz-going 1.2s ease-in-out infinite; }
+/* 로봇이 지금 가는 지점: 지도 핀과 점검 지점 현황 줄이 같이 깜빡인다 */
+@keyframes dz-going { 50% { box-shadow: 0 0 0 4px rgba(59, 155, 255, .15), 0 0 0 14px rgba(59, 155, 255, 0); } }
+.dz-item.going { animation: dz-going-row 1.2s ease-in-out infinite; }
+@keyframes dz-going-row { 50% { background: color-mix(in srgb, var(--blue) 22%, transparent); } }
+.dz-item .going-tag { display: flex; align-items: center; gap: 4px; font-weight: 700; color: var(--blue); }
 .dz-pin:hover { transform: scale(1.15); }
 .dz-pin.over { opacity: .35; }   /* 로봇과 겹침: 로봇이 비쳐 보이게. 색(상태)은 그대로 */
 .dz-legend { position: absolute; left: 4px; right: 4px; bottom: -30px; display: flex; gap: 16px; font-size: 13px; color: var(--dim); }
