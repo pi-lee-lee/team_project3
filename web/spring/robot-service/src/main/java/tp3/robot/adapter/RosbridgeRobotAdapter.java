@@ -34,7 +34,10 @@ import java.util.regex.Pattern;
  *
  * config 예:
  * 카메라 영상은 압축 토픽(<image>/compressed, JPEG)으로 받는다(imageTransport: "compressed", 기본값).
- * web_video_server 가 압축 프레임을 다시 인코딩하지 않고 그대로 전달한다. "raw" 로 두면 원본 토픽을 받는다.
+ * 관제 화면 영상(openStream)은 web_video_server 가 압축 프레임을 다시 인코딩하지 않고 그대로 전달한다("raw" 로 두면 원본 토픽).
+ *   로봇 쪽에서 다시 인코딩하게 하면(type=mjpeg) 보는 사람마다 매 프레임(초당 약 28장)을 Pi 가 압축해 영상 서버가 멈춘다(실물 확인).
+ *   실물 Wi-Fi 에서 영상을 가볍게 하려면 카메라가 처음 압축하는 화질을 낮춘다(waffle_pi.launch.py 의 camera_jpeg_quality).
+ * 점검 사진(snapshot)은 그 압축 화질과 상관없이 원본 토픽에서 한 장을 SNAPSHOT_QUALITY 로 압축해 받는다(한 장이라 로봇 부담이 거의 없다).
  *
  * {"rosbridgeUrl":"ws://sim:9090","videoUrl":"http://sim:8080","imageTransport":"compressed",
  *  "topics":{"odom":"/odom","scan":"/scan","camera":"/camera/camera_info","image":"/camera/image_raw",
@@ -53,6 +56,9 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     private final ObjectMapper om = new ObjectMapper();
     private final String code;
+    /** 점검 사진의 JPEG 화질(1~100). 관제 영상 화질(카메라의 압축 화질)과 따로 정한다 */
+    private static final int SNAPSHOT_QUALITY = 95;
+
     private final String url;
     private final String videoUrl;
     private final boolean compressed;
@@ -729,7 +735,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     @Override
     public byte[] snapshot() throws IOException {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(videoUrl + "/snapshot?topic=" + enc(topics.get("image")) + (compressed ? "&type=ros_compressed" : "")))
+        HttpRequest req = HttpRequest.newBuilder(URI.create(videoUrl + "/snapshot?topic=" + enc(topics.get("image")) + "&type=jpeg&quality=" + SNAPSHOT_QUALITY))
                 .timeout(Duration.ofSeconds(5)).build();
         try {
             HttpResponse<byte[]> res = http.send(req, HttpResponse.BodyHandlers.ofByteArray());

@@ -32,6 +32,10 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_setup',
                               default_value=str(Path.home() / 'camera_jazzy_ws/install/setup.bash'),
                               description='Pi의 camera_ros 작업공간 setup.bash'),
+        DeclareLaunchArgument('camera_jpeg_quality', default_value='40',
+                              description='카메라가 압축 영상(/camera/image_raw/compressed)을 만들 때 JPEG 화질. '
+                                          '관제 영상이 이 압축 영상을 그대로 받으므로 느린 Wi-Fi 에서는 낮춘다'
+                                          '(95: 한 장 약 88KB, 40: 약 15KB). 점검 사진은 서버가 원본에서 고화질로 따로 받는다'),
         DeclareLaunchArgument('start_video', default_value=LaunchConfiguration('start_camera'),
                               description='영상 서버를 별도로 켜거나 끌 때 지정'),
         DeclareLaunchArgument('launcher', default_value='none', choices=['none', 'mock'],
@@ -63,7 +67,8 @@ def generate_launch_description():
             # libcamera 오버레이는 카메라 프로세스에만 적용한다.
             cmd=['bash', '-c', 'source "$1" && shift && exec ros2 run camera_ros camera_node "$@"',
                  'waffle-camera', LaunchConfiguration('camera_setup'),
-                 '--ros-args', '-p', 'format:=BGR888', '-p', 'width:=640', '-p', 'height:=480'],
+                 '--ros-args', '-p', 'format:=BGR888', '-p', 'width:=640', '-p', 'height:=480',
+                 '-p', ['jpeg_quality:=', LaunchConfiguration('camera_jpeg_quality')]],
             condition=IfCondition(LaunchConfiguration('start_camera')), output='screen'),
         # 패키지가 없을 때 영상 서버 프로세스만 종료되고 주행 launch는 계속한다.
         ExecuteProcess(

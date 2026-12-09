@@ -44,6 +44,8 @@ sudo apt install ros-jazzy-web-video-server ros-jazzy-image-transport-plugins
 
 카메라 작업공간이 다른 위치라면 `camera_setup:=/절대/경로/setup.bash`를 전달한다. 지도 주행만 하려면 `start_camera:=false`를 붙인다. IMX219 카메라 노드를 이미 별도로 실행 중이라면 `start_camera:=false start_video:=true`로 영상 서버만 띄운다. Pi에서 `ros2 topic echo /camera/camera_info --once`로 카메라 메시지를 확인할 수 있다.
 
+관제 화면 영상은 카메라가 만든 압축 영상(`/camera/image_raw/compressed`)을 영상 서버가 그대로 넘긴 것이다. 그 압축 화질은 `camera_jpeg_quality`(기본 40, 한 장 약 15KB)로 정한다. 95로 두면 한 장이 약 88KB라 느린 Wi-Fi에서 초당 1장 남짓밖에 오지 않는다. Wi-Fi가 좋으면 `camera_jpeg_quality:=70`처럼 올린다. 점검 사진은 이 값과 상관없이 서버가 원본 영상에서 한 장을 고화질(95)로 따로 받는다. 영상 서버가 매 프레임을 다시 압축하는 방식(`type=mjpeg`)은 보는 사람마다 Pi가 초당 약 28장을 압축해 영상 서버가 멈추므로 쓰지 않는다. 화질은 Pi 카메라 노드에서 `ros2 param get /camera jpeg_quality`로 확인한다.
+
 ## 3. 처음 위치 지정
 
 Pi와 같은 ROS 도메인의 Jazzy PC에서 다음을 실행한다.
