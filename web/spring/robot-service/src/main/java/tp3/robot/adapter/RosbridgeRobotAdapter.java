@@ -477,16 +477,19 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             for (int i = 0; i < cells.length; i++) {
                 cells[i] = data.get(i).asInt();
             }
-            byte[] png = renderOccupancy ? MapRenderer.renderOccupancy(w, h, cells)
-                    : MapRenderer.render(w, h, info.path("resolution").asDouble(0.05), cells);
+            double res = info.path("resolution").asDouble(0.05);
             JsonNode o = info.path("origin").path("position");
+            // 다듬어 둔 그림이 있는 지도(old_map)는 그 그림과 잘라 낸 범위로 보여 준다
+            DrawnMaps.Drawn drawn = DrawnMaps.find(w, h, res, o.path("x").asDouble(), o.path("y").asDouble());
+            byte[] png = drawn != null ? drawn.png()
+                    : renderOccupancy ? MapRenderer.renderOccupancy(w, h, cells) : MapRenderer.render(w, h, res, cells);
             synchronized (this) {
-                grid = new Grid(w, h, info.path("resolution").asDouble(0.05), o.path("x").asDouble(),
-                        o.path("y").asDouble(), cells);
+                grid = new Grid(w, h, res, o.path("x").asDouble(), o.path("y").asDouble(), cells);
                 mapVersion++;
                 mapPng = png;
-                mapInfo = new MapInfo(w, h, info.path("resolution").asDouble(), o.path("x").asDouble(),
-                        o.path("y").asDouble(), mapVersion);
+                mapInfo = drawn != null
+                        ? new MapInfo(drawn.width(), drawn.height(), res, drawn.originX(), drawn.originY(), mapVersion)
+                        : new MapInfo(w, h, res, o.path("x").asDouble(), o.path("y").asDouble(), mapVersion);
             }
         } catch (Exception e) {
             log.debug("[{}] bad map: {}", code, e.toString());

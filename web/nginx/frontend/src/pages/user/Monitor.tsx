@@ -507,7 +507,8 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
   return (
     <div className="map-view">
       {!m && <div className="novideo map-empty">지도를 기다리는 중… (로봇의 지도 서버·SLAM 이 실행 중이어야 합니다)</div>}
-      <div className="map-canvas">
+      {/* 지도가 오기 전에는 빈 그림 칸을 숨기고 안내 문구만 보인다(캔버스는 그대로 두어 지도가 오면 바로 그림) */}
+      <div className="map-canvas" hidden={!m}>
         <canvas ref={canvas} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={cancelDrag}
           className={zoneMode ? 'zoning' : iHold ? 'clickable' : ''} />
         <canvas ref={robotLayer} className="robot-layer" aria-hidden />

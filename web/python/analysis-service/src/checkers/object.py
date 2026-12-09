@@ -13,6 +13,7 @@ detector 'color'(모델이 없던 때의 방식): 지정한 색의 가장 큰 �
 from __future__ import annotations
 
 from .base import RED, Frame, Located, Reading, blobs, color_mask, hsv_schema, ratio_box, to_hsv
+from .yolo import model_names
 
 
 class ObjectChecker:
@@ -20,7 +21,7 @@ class ObjectChecker:
     version = 'object-3'
     value_type = 'label'
     labels = ['IN_REGION', 'OUT_OF_REGION', 'MISSING', 'ABSENT', 'PRESENT']
-    params_schema = {
+    _schema = {
         'type': 'object',
         'properties': {
             'label': {'type': 'string', 'title': '물체 이름표(기록용)', 'default': ''},
@@ -33,12 +34,19 @@ class ObjectChecker:
                              'minimum': 0, 'maximum': 1},
             'minConfidence': {'type': 'number', 'title': '찾았다고 보는 최소 신뢰도(0~1)', 'default': 0.4,
                               'minimum': 0, 'maximum': 1},
-            'model': {'type': 'string', 'title': '인식 모델 이름(model 방식: fire_v1 소화기 · coco_v8n 일반 물체)', 'default': '', 'formDefault': 'fire_v1'},
+            'model': {'type': 'string', 'title': '인식 모델(model 방식: fire_v1 소화기 · coco_v8n 일반 물체)', 'default': '', 'formDefault': 'fire_v1'},
             'className': {'type': 'string', 'title': '찾을 클래스 이름(model 방식, 예: fire_extinguisher. 쉼표로 여러 개, 비우면 모든 클래스)',
                           'default': '', 'formDefault': 'fire_extinguisher'},
             'excludeClasses': {'type': 'string', 'title': '빼는 클래스 이름(model 방식, 쉼표로 여러 개, 예: person)', 'default': ''},
         },
     }
+
+    @property
+    def params_schema(self) -> dict:
+        """모델 칸은 고르는 목록이다: 모델 폴더의 .onnx 파일을 그때그때 읽어 채운다(새 모델 파일을 넣으면 바로 목록에 뜬다)."""
+        props = dict(self._schema['properties'])
+        props['model'] = {**props['model'], 'enum': model_names()}
+        return {**self._schema, 'properties': props}
 
     def locate(self, frame: Frame, params: dict, region=None):
         data = {'region': list(region) if region is not None else None, 'areaRatio': 0.0}

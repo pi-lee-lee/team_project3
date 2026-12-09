@@ -16,6 +16,14 @@ import numpy as np
 
 MODEL_DIR = Path(os.environ.get('CHECKER_MODEL_DIR') or Path(__file__).resolve().parent.parent / 'models')
 _cache: dict = {}
+
+
+def model_names() -> list:
+    """모델 폴더에 있는 모델 이름(.onnx 파일 이름) 목록. 규칙 화면의 모델 고르기 목록이 된다."""
+    try:
+        return sorted(p.stem for p in MODEL_DIR.glob('*.onnx'))
+    except OSError:
+        return []
 _lock = threading.Lock()
 
 

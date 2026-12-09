@@ -29,6 +29,8 @@
 .monitor-bar .segmented { margin: 0; }
 .monitor-bar select { max-width: 100%; min-width: 0; }
 .camera-view, .map-view { min-width: 0; }
+/* 영상은 지도 화면과 같은 높이(최대 560px, 창이 낮으면 창 높이에 맞춤)로 줄여 스크롤 없이 한 화면에 보이게 한다 */
+.page .monitor .video { width: min(100%, calc(min(560px, 100dvh - 240px) * 4 / 3)); margin: 0 auto; }
 
 /* 관제 카메라 모드: 방향키를 영상 안 아래 가운데에 반투명(유리 질감)으로 겹친다 */
 .page .monitor .video .drive-hint { top: 12px; bottom: auto; max-width: calc(100% - 24px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
