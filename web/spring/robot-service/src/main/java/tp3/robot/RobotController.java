@@ -137,6 +137,16 @@ public class RobotController {
                 b.path("yaw").asDouble(0));
     }
 
+    /** body: {"x":1.0,"y":2.0,"yaw":0.0} (지도 좌표, rad). 위치 추정 초기 위치(rviz 2D Pose Estimate 대신). 제어권을 가진 사용자만. */
+    @PostMapping("/api/robots/{id}/initialpose")
+    public Map<String, Object> initialPose(@PathVariable long id, @RequestBody JsonNode b, HttpServletRequest req) {
+        if (!b.path("x").isNumber() || !b.path("y").isNumber() || !b.path("yaw").isNumber()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "초기 위치가 올바르지 않습니다");
+        }
+        return missions.setInitialPose(id, CurrentUser.from(req).id(), b.path("x").asDouble(), b.path("y").asDouble(),
+                b.path("yaw").asDouble());
+    }
+
     // ------------------------------------------------------------- 금지구역 (조회는 모두, 설정 · 삭제는 ADMIN · 1 관리자 — 게이트웨이 규칙)
     @GetMapping("/api/robots/{id}/zones")
     public List<Map<String, Object>> zones(@PathVariable long id) {

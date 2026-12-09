@@ -124,6 +124,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         defaults.put("battery", "/battery_state");
         defaults.put("teleop", "/cmd_vel_teleop");
         defaults.put("goal", "/inspection/goal");
+        defaults.put("initialPose", "/initialpose");
         defaults.put("goalCancel", "/inspection/goal_cancel");
         defaults.put("goalStatus", "/inspection/goal_status");
         defaults.put("bridge", "/inspection/bridge_status");
@@ -213,6 +214,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             advertise("goal", "std_msgs/msg/String");
             if (mockLauncher) advertise("mockResponseGoal", "std_msgs/msg/String");
             advertise("goalCancel", "std_msgs/msg/String");
+            advertise("initialPose", "geometry_msgs/msg/PoseWithCovarianceStamped");
             refreshTopicList();
         } catch (Exception e) {
             log.warn("[{}] setup failed: {}", code, e.toString());
@@ -725,6 +727,27 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         msg.putObject("linear").put("x", linear).put("y", 0.0).put("z", 0.0);
         msg.putObject("angular").put("x", 0.0).put("y", 0.0).put("z", angular);
         send(om.createObjectNode().put("op", "publish").put("topic", topics.get("teleop")).set("msg", msg));
+    }
+
+    /**
+     * /initialpose 발행. 분산은 rviz '2D Pose Estimate' 와 같다(위치 0.25, 방향 0.0685 ≈ ±15°) — 조금 어긋나게 찍어도
+     * 로봇이 움직이며 라이다로 맞춰 간다. 시각은 0: AMCL 은 그 시각의 odom 변환을 못 찾으면 지금 위치로 본다.
+     */
+    @Override
+    public void setInitialPose(double x, double y, double yaw) {
+        ObjectNode msg = om.createObjectNode();
+        ObjectNode header = msg.putObject("header");
+        header.putObject("stamp").put("sec", 0).put("nanosec", 0);
+        header.put("frame_id", "map");
+        ObjectNode pose = msg.putObject("pose");
+        ObjectNode p = pose.putObject("pose");
+        p.putObject("position").put("x", x).put("y", y).put("z", 0.0);
+        p.putObject("orientation").put("x", 0.0).put("y", 0.0).put("z", Math.sin(yaw / 2)).put("w", Math.cos(yaw / 2));
+        var cov = pose.putArray("covariance");
+        for (int i = 0; i < 36; i++) {
+            cov.add(i == 0 || i == 7 ? 0.25 : i == 35 ? 0.06853891945200942 : 0.0);
+        }
+        send(om.createObjectNode().put("op", "publish").put("topic", topics.get("initialPose")).set("msg", msg));
     }
 
     @Override

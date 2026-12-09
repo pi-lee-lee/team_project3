@@ -48,15 +48,17 @@ sudo apt install ros-jazzy-web-video-server ros-jazzy-image-transport-plugins
 
 ## 3. 처음 위치 지정
 
-Pi와 같은 ROS 도메인의 Jazzy PC에서 다음을 실행한다.
+실기 시작 위치는 사람이 AMCL에 알려 줘야 한다. **웹에서 한다(RViz 필요 없음)**: 관제 → 로봇 waffle-pi → 지도 → **제어권 획득** → **초기 위치 지정** → 지도에서 로봇이 놓인 곳을 누른 채 로봇이 바라보는 쪽으로 끌었다 놓기 → **이 위치로 지정**. 서버가 rviz 의 2D Pose Estimate 와 같은 `/initialpose` 를 보낸다(점검 작업 중에는 막힌다). 지도 아래 "위치 추정 없음"이 위치 표시로 바뀌면 끝이다. 조금 어긋나도 로봇이 움직이며 라이다로 맞춰 가고, 크게 틀렸으면 다시 지정한다.
+
+launch 뒤 초기 위치를 줄 때까지 Nav2 전역 비용 지도는 `map` 변환을 기다린다. 기본 60초가 지나면 'Aborting bringup' 으로 Nav2 가 멈췄으므로 `initial_transform_timeout` 을 600초로 늘렸다(`config/nav2_params.yaml` 머리말 12). 10분 안에만 지정하면 된다.
+
+확인용으로 RViz를 쓰려면 Pi와 같은 ROS 도메인의 Jazzy PC에서 다음을 실행한다(2D Pose Estimate 로 지정해도 같다).
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=99
 ros2 launch nav2_bringup rviz_launch.py
 ```
-
-RViz의 **2D Pose Estimate**로 실제 로봇이 놓인 위치를 찍고 앞 방향으로 드래그한다. 라이다 점이 지도 벽에 겹치는지 확인한다. 이 과정은 실기 시작 위치를 AMCL에 알려주는 절차다. 다음 목적지부터는 웹에서 지정한다.
 
 ## 4. 웹 서버 연결
 
@@ -126,7 +128,7 @@ Jazzy와 Nav2 환경을 source한 셸에서 `python3 ~/team_project3_ros/robot/t
 |---|---|
 | 웹에 연결 끊김으로 표시 | 등록된 `rosbridgeUrl`과 Pi의 9090 포트, 웹 서버의 `docker compose logs robot-service` 확인 |
 | 연결됐지만 지도가 없음 | Pi에서 `ros2 topic echo /inspection/map --field info --once`. 5초마다 재발행하며 기대값은 124×75칸, 0.05 m/칸, 원점 (−3.94, −1.06)이다. 원본은 `ros2 topic echo /map --field info --qos-durability transient_local --once`로 확인 |
-| 지도만 보이고 이동 버튼이 비활성 | 제어권, RViz 초기 자세, `ros2 run tf2_ros tf2_echo map base_footprint`와 `ros2 topic echo /inspection/bridge_status --once`의 `navReady`·`localized` 확인 |
+| 지도만 보이고 이동 버튼이 비활성 | 제어권, 초기 위치(웹 '초기 위치 지정' 또는 RViz), `ros2 run tf2_ros tf2_echo map base_footprint`와 `ros2 topic echo /inspection/bridge_status --once`의 `navReady`·`localized` 확인 |
 | 목적지를 보냈지만 이동 실패 | 웹의 실패 이유 확인. 검은 벽·회색 미확인 칸 대신 흰 바닥을 선택하고, RViz에서 실제 라이다 위치·전역 경로·Nav2 lifecycle 상태 확인 |
 | 카메라 수신 없음 또는 촬영 실패 | `/camera/camera_info`와 `/camera/image_raw` 확인. 웹 서버 PC에서 `curl --fail --max-time 5 'http://<Pi IP>:8080/snapshot?topic=/camera/image_raw&type=ros_compressed' -o waffle-test.jpg` 실행 |
 

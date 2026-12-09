@@ -462,6 +462,8 @@ export interface Api {
   mapImageUrl(id: number, version: number): string;
   mapView(id: number): Promise<MapView>;
   goTo(id: number, x: number, y: number, yaw: number): Promise<ManualGoal>;
+  /** 위치 추정 초기 위치(rviz 2D Pose Estimate 대신). 제어권 필요 */
+  setInitialPose(id: number, x: number, y: number, yaw: number): Promise<unknown>;
   zones(id: number): Promise<KeepoutZone[]>;
   /** 끌기 시작한 점(x1, y1)과 놓은 점(x2, y2). ADMIN · 1 관리자만 */
   addZone(id: number, z: { name: string; x1: number; y1: number; x2: number; y2: number }): Promise<KeepoutZone[]>;

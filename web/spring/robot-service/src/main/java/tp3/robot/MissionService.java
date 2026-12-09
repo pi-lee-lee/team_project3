@@ -569,6 +569,31 @@ public class MissionService {
         return g;
     }
 
+    // ------------------------------------------------------------- 지도에서 찍은 초기 위치 (제어권 필요)
+    /** 실물 로봇은 사람이 초기 위치를 줘야 위치 추정을 시작한다(rviz 대신 웹 관제 지도에서). Nav2 준비 · 위치 추정은 묻지 않는다. */
+    public Map<String, Object> setInitialPose(long robotId, long userId, double x, double y, double yaw) {
+        if (runningByRobot.containsKey(robotId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "점검 작업 중에는 초기 위치를 바꿀 수 없습니다");
+        }
+        if (!control.isHolder(robotId, userId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "제어권을 먼저 획득하세요");
+        }
+        RobotAdapter adapter = registry.adapter(robotId);
+        if (!adapter.state().connected() || adapter.mapInfo() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 연결과 지도를 확인하세요");
+        }
+        cancelManual(robotId);
+        try {
+            adapter.setInitialPose(x, y, yaw);
+        } catch (UnsupportedOperationException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (RuntimeException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "로봇으로 초기 위치를 전송하지 못했습니다", e);
+        }
+        control.touch(robotId, userId);
+        return Map.of("x", x, "y", y, "yaw", yaw, "sent", true);
+    }
+
     public void cancelManual(long robotId) {
         Map<String, Object> g = manualGoals.get(robotId);
         if (g != null && Set.of("SENT", "ACTIVE").contains(String.valueOf(g.get("state")))) {

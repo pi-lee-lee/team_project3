@@ -4,6 +4,7 @@
 #  2) 팽창 반경 1.0/0.55 → 지역 0.6 · 전역(계획용) 0.45, 비용 기울기 3. 통행 가능 여부는 로봇 반경 0.22 로만 정해지므로 1.0m 문도 지난다.
 #     전역을 0.45 로 좁힌 이유는 6) 참고: 벽에서 0.45m 밖은 비용이 0 이라 열린 곳의 경로가 직선이 된다.
 #  3) 도착 허용 오차 0.25 → 위치 0.12m·방향 0.15rad: 촬영 위치·방향을 맞추기 위해.
+#     실물(Waffle Pi)은 방향 0.15 → 0.06rad(±3.4°): 1m 앞 대상이 ±8.6° 틀어지면 옆으로 15cm 밀려 W1 소화기 칸이 잘렸다(±3.4° 면 6cm).
 #  4) AMCL(위치 추정): 긴 복도(C1)에서 복도 방향으로 추정이 미끄러져(0.8m) 라이다가 엉뚱한 곳에 벽을 찍고 문을 막는 문제가 있었다.
 #     빔 수 60→180, 갱신 간격 0.25m/0.2rad→0.1m/0.1rad, 라이다 최대 거리 8m(실물 라이다), z_hit 0.5→0.9·z_rand 0.5→0.1,
 #     odom 오차 계수 alpha1~4 0.2→0.05 (시뮬레이션 odom 이 정확하기 때문. 실제 로봇은 바퀴 미끄러짐을 보고 0.1~0.2 로 다시 맞춘다).
@@ -63,6 +64,9 @@
 #  (slam_toolbox 는 기본값을 쓴다. 0.2m·0.2rad 마다 반영하도록 바꿔 보았으나 에뮬레이션 환경에서 계산이 밀려
 #   위치 추정이 틀어지고 지도가 번져 로봇이 장애물에 끼었다. 기본값(0.5m·0.5rad)으로 깨끗한 지도를 얻었다.)
 # use_sim_time 과 지도 파일 경로는 실행할 때(sim.launch.py) 바꿔 넣는다. 실제 로봇은 이 파일을 그대로 쓰고 use_sim_time 만 False.
+# 12) 실물: 전역 비용 지도의 initial_transform_timeout 60 → 600초. 전역 비용 지도는 시작할 때 map → base_link 변환을
+#     기다리는데, 실물은 사람이 초기 위치를 줄 때까지(웹 관제 지도 '초기 위치 지정' · rviz) AMCL 이 map 변환을 내지 않는다.
+#     기본 60초 안에 못 주면 Nav2 가 'Aborting bringup' 으로 멈춰 launch 를 다시 켜야 했다.
 amcl:
   ros__parameters:
     use_sim_time: False
@@ -152,7 +156,7 @@ controller_server:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.12
-      yaw_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.06
 
     # MPPI: 매 주기 후보 궤적 batch_size 개를 time_steps × model_dt 초 앞까지 굴려 보고, 아래 평가 항목(critics)의
     # 점수로 가중 평균한 속도를 낸다. A* 경로를 따르되(PathAlign·PathFollow·PathAngle) 지역 비용 지도에 새로 찍힌
@@ -311,6 +315,7 @@ global_costmap:
       update_frequency: 1.0
       publish_frequency: 1.0
       global_frame: map
+      initial_transform_timeout: 600.0   # 초기 위치를 기다리는 시간(머리말 12)
       robot_base_frame: base_link
       use_sim_time: False
       robot_radius: 0.22

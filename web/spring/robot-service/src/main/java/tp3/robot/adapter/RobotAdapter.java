@@ -90,6 +90,14 @@ public interface RobotAdapter extends AutoCloseable {
 
     void teleop(double linear, double angular);
 
+    /**
+     * 위치 추정(AMCL)에 초기 위치를 준다(rviz 의 '2D Pose Estimate' 와 같은 /initialpose). 지도 좌표, yaw 는 rad.
+     * 지원하지 않는 로봇은 UnsupportedOperationException.
+     */
+    default void setInitialPose(double x, double y, double yaw) {
+        throw new UnsupportedOperationException("이 로봇은 초기 위치 지정을 지원하지 않습니다");
+    }
+
     void stop();
 
     byte[] snapshot() throws IOException;

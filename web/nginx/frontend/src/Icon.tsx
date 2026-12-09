@@ -34,6 +34,7 @@ const SYMBOLS: Record<string, string> = {
   'exclamationmark.octagon.fill': 'report',
   'hand.raised.fill': 'back_hand',
   'location.fill': 'my_location',
+  'location.north.fill': 'navigation',
   // 상태·동작
   'checkmark.circle.fill': 'check_circle',
   'xmark.circle.fill': 'cancel',

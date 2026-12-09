@@ -277,6 +277,8 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
   const canZone = me != null && me.roleId <= 1;
   const zones = usePoll<KeepoutZone[]>(() => api.zones(robotId).catch(() => []), 3000, [robotId]);
   const [zoneMode, setZoneMode] = useState(false);
+  // 초기 위치 지정 모드: 지도에서 로봇이 있는 곳을 누르고 바라보는 방향으로 끈다(실물 로봇 — rviz 2D Pose Estimate 대신)
+  const [poseMode, setPoseMode] = useState(false);
   const [zoneName, setZoneName] = useState('');
   const [draft, setDraft] = useState<{ xMin: number; yMin: number; xMax: number; yMax: number } | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
@@ -391,7 +393,8 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
       ?? (v?.manualGoal && ['SENT', 'ACTIVE'].includes(v.manualGoal.state) ? v.manualGoal : null);
     if (goal) {
       const gx = toPx(goal.x), gy = toPy(goal.y);
-      g.strokeStyle = '#af52de'; g.fillStyle = 'rgba(175, 82, 222, 0.15)'; g.lineWidth = 2;
+      const c = poseMode && target ? '#34c759' : '#af52de';       // 초기 위치는 초록, 목적지는 보라
+      g.strokeStyle = c; g.fillStyle = poseMode && target ? 'rgba(52, 199, 89, 0.15)' : 'rgba(175, 82, 222, 0.15)'; g.lineWidth = 2;
       g.beginPath(); g.arc(gx, gy, 9, 0, Math.PI * 2); g.fill(); g.stroke();
       if (goal.yaw != null) {
         const L = 26, ex = gx + L * Math.cos(-goal.yaw), ey = gy + L * Math.sin(-goal.yaw);
@@ -400,10 +403,10 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
         g.moveTo(ex, ey);
         g.lineTo(ex - 8 * Math.cos(-goal.yaw - 0.5), ey - 8 * Math.sin(-goal.yaw - 0.5));
         g.lineTo(ex - 8 * Math.cos(-goal.yaw + 0.5), ey - 8 * Math.sin(-goal.yaw + 0.5));
-        g.closePath(); g.fillStyle = '#af52de'; g.fill();
+        g.closePath(); g.fillStyle = c; g.fill();
       }
     }
-  }, [m, img, map, view.data, points.data, incidents.data, target, cssScale, showControl, zones.data, draft, picked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [m, img, map, view.data, points.data, incidents.data, target, cssScale, showControl, zones.data, draft, picked, poseMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 새 위치가 오면 지금 그려진 위치에서 새 위치로 POSE_MS 동안 옮겨 간다
   useEffect(() => {
@@ -501,6 +504,13 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
     await api.goTo(robotId, target!.x, target!.y, yaw);
     setTarget(null);
   });
+  // 초기 위치 보내기: 방향을 끌어 정하지 않았으면 지금 보이는 로봇 방향(없으면 0 = 지도 +x)
+  const sendPose = () => act.run(async () => {
+    const yaw = target!.yaw ?? view.data?.pose?.yaw ?? 0;
+    await api.setInitialPose(robotId, target!.x, target!.y, yaw);
+    setTarget(null);
+    setPoseMode(false);
+  });
 
   const mg = view.data?.manualGoal;
   const goalText: Record<string, string> = { SENT: '전송됨', ACTIVE: '이동 중', SUCCEEDED: '도착', ABORTED: '실패', CANCELED: '취소됨' };
@@ -510,7 +520,7 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
       {/* 지도가 오기 전에는 빈 그림 칸을 숨기고 안내 문구만 보인다(캔버스는 그대로 두어 지도가 오면 바로 그림) */}
       <div className="map-canvas" hidden={!m}>
         <canvas ref={canvas} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={cancelDrag}
-          className={zoneMode ? 'zoning' : iHold ? 'clickable' : ''} />
+          className={zoneMode ? 'zoning' : iHold || poseMode ? 'clickable' : ''} />
         <canvas ref={robotLayer} className="robot-layer" aria-hidden />
       </div>
       <div className="map-legend small">
@@ -522,7 +532,7 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
       </div>
       {canZone && (
         <div className="row wrap zone-bar">
-          <button className={zoneMode ? 'primary' : ''} onClick={() => { setZoneMode(!zoneMode); setDraft(null); setPicked(null); setTarget(null); }}>
+          <button className={zoneMode ? 'primary' : ''} onClick={() => { setZoneMode(!zoneMode); setPoseMode(false); setDraft(null); setPicked(null); setTarget(null); }}>
             <Icon name="nosign" size={16} />{zoneMode ? '금지구역 설정 끝내기' : '금지구역 설정'}
           </button>
           {zoneMode && !pickedZone && (
@@ -541,13 +551,23 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
         </div>
       )}
       <div className="row wrap" style={zoneMode ? { display: 'none' } : undefined}>
-        {target ? (
+        <button className={poseMode ? 'primary' : ''} onClick={() => { setPoseMode(!poseMode); setTarget(null); }}>
+          <Icon name="location.north.fill" size={16} />{poseMode ? '초기 위치 지정 취소' : '초기 위치 지정'}
+        </button>
+        {poseMode ? (target ? (
+          <>
+            <span>초기 위치 ({target.x.toFixed(2)}, {target.y.toFixed(2)}){target.yaw != null ? ` · 방향 ${Math.round(target.yaw * 180 / Math.PI)}°` : ' · 방향을 끌어 정하세요'}</span>
+            <button className="primary" disabled={!iHold || act.busy} onClick={sendPose}><Icon name="checkmark.circle.fill" size={16} />이 위치로 지정</button>
+            {!iHold && <span className="warn-t small">제어권을 먼저 획득하세요</span>}
+          </>
+        ) : <span className="muted small">지도에서 로봇이 실제로 있는 곳을 누른 채, 로봇이 바라보는 쪽으로 끌었다 놓으세요</span>
+        ) : target ? (
           <>
             <span>목적지 ({target.x.toFixed(2)}, {target.y.toFixed(2)}){target.yaw != null ? ` · 방향 ${Math.round(target.yaw * 180 / Math.PI)}°` : ''}</span>
             <button className="primary" disabled={!iHold || !navReady || !view.data?.pose || act.busy} onClick={go}><Icon name="location.fill" size={16} />이 위치로 이동</button>
             <button onClick={() => setTarget(null)}>지우기</button>
             {!iHold && <span className="warn-t small">제어권을 먼저 획득하세요</span>}
-            {(!navReady || !view.data?.pose) && <span className="warn-t small">Nav2와 현재 위치를 기다리는 중입니다. 실기는 RViz에서 초기 위치를 지정하세요.</span>}
+            {(!navReady || !view.data?.pose) && <span className="warn-t small">Nav2와 현재 위치를 기다리는 중입니다. 실기는 '초기 위치 지정'으로 로봇 위치를 알려 주세요.</span>}
           </>
         ) : <span className="muted small">지도를 눌러 목적지를 고르고, 누른 채 끌면 도착했을 때 바라볼 방향을 정합니다</span>}
         {mg && <span className="small">지도 이동: <b>{goalText[mg.state] ?? mg.state}</b>{mg.reason ? ` · ${mg.reason}` : ''}</span>}
