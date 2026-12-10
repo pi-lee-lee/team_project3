@@ -245,7 +245,7 @@ public class MissionService {
                         Thread.sleep(1500);   // 정지 후 영상 안정화
                         evidence = snapshotOrNull(a);
                     }
-                    observation(id, wp, i, "UNABLE", code, why, a.state().pose(), evidence);
+                    observation(id, wp, i, "UNABLE", code, why, a.mapView().pose(), evidence);
                     unable++;
                     continue;
                 }
@@ -265,10 +265,10 @@ public class MissionService {
                     }
                 }
                 if (img == null) {
-                    observation(id, wp, i, "UNABLE", "CAPTURE_FAILED", "촬영 실패: " + err, a.state().pose(), null);
+                    observation(id, wp, i, "UNABLE", "CAPTURE_FAILED", "촬영 실패: " + err, a.mapView().pose(), null);
                     unable++;
                 } else {
-                    observation(id, wp, i, "CAPTURED", null, null, a.state().pose(), img);
+                    observation(id, wp, i, "CAPTURED", null, null, a.mapView().pose(), img);
                     captured++;
                 }
             }
@@ -645,27 +645,42 @@ public class MissionService {
      * 제자리에서 (tx, ty) 쪽을 보도록 돈다(전진 없음). 원격 조종과 같은 속도 명령(/cmd_vel_teleop)을 쓰고, 끝나면 반드시 정지 명령을 보낸다.
      * 막힌 직후에는 Nav2 의 복구 동작(제자리 회전 등)이 취소와 엇갈려 몇 초 더 돌 수 있다 → 그 명령과 섞이지 않게
      * 먼저 로봇이 멈출 때까지(방향이 STILL_MS 동안 그대로) 기다린 뒤 돌고, 돈 뒤 잠깐 기다려 방향이 맞는지 다시 본다(최대 3번).
-     * 위치를 모르거나 명령을 못 보내면 그대로 둔다(사진은 그 방향 그대로 찍힌다).
-     * 라이다 확인으로 중단하면 정지 명령을 보낸 뒤 이유를 돌려준다.
+     * 각 회차의 목표 방향은 지도에서 구하고, 회전 중에는 연속적인 오도메트리 각도로 남은 회전을 추적한다.
+     * 위치를 모르거나 라이다 확인을 통과하지 못하면 회전을 멈추고 이유를 돌려준다.
      */
     private static String faceToward(RobotAdapter a, double tx, double ty, boolean checkClearance) throws InterruptedException {
         final long STILL_MS = 800;
         try {
             for (int round = 0; round < 3; round++) {
                 waitStill(a, STILL_MS, 5000);
-                if (Math.abs(headingError(a, tx, ty)) < 0.1) {
+                RobotAdapter.Pose mapPose = a.mapView().pose();
+                if (mapPose == null) {
+                    return "최근 지도 위치 없음";
+                }
+                double turn = headingError(mapPose, tx, ty);
+                if (!Double.isFinite(turn)) {
+                    return "지도에서 목표 방향을 계산할 수 없음";
+                }
+                if (Math.abs(turn) < 0.1) {
                     return null;
                 }
+                RobotAdapter.Pose startOdom = a.state().pose();
+                if (startOdom == null || !Double.isFinite(startOdom.yaw())) {
+                    return "오도메트리 방향 없음";
+                }
+                double targetOdomYaw = startOdom.yaw() + turn;
                 long end = System.currentTimeMillis() + 8000;
                 while (System.currentTimeMillis() < end) {
                     if (checkClearance) {
                         String reason = turnBlockedReason(a);
                         if (reason != null) return reason;
                     }
-                    double err = headingError(a, tx, ty);
-                    if (Double.isNaN(err)) {
-                        return null;
+                    RobotAdapter.Pose odom = a.state().pose();
+                    if (odom == null || !Double.isFinite(odom.yaw())) {
+                        return "오도메트리 방향 없음";
                     }
+                    double remaining = targetOdomYaw - odom.yaw();
+                    double err = Math.atan2(Math.sin(remaining), Math.cos(remaining));
                     if (Math.abs(err) < 0.08) {
                         break;
                     }
@@ -688,13 +703,9 @@ public class MissionService {
         return null;
     }
 
-    /** (tx, ty) 쪽과 지금 방향의 차(rad, -π ~ π). 위치를 모르면 NaN. */
-    private static double headingError(RobotAdapter a, double tx, double ty) {
-        RobotAdapter.Pose p = a.state().pose();
-        if (p == null) {
-            return Double.NaN;
-        }
-        double err = Math.atan2(ty - p.y(), tx - p.x()) - p.yaw();
+    /** 같은 지도 위의 목표와 로봇 자세로 회전할 각도(rad, -π ~ π)를 구한다. */
+    private static double headingError(RobotAdapter.Pose mapPose, double tx, double ty) {
+        double err = Math.atan2(ty - mapPose.y(), tx - mapPose.x()) - mapPose.yaw();
         return Math.atan2(Math.sin(err), Math.cos(err));
     }
 

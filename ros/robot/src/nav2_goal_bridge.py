@@ -17,8 +17,8 @@
                               놓치기 쉬우므로 같은 지도를 주기적으로 다시 발행한다
 
 장애물 처리는 Nav2 가 한다: 일시 장애물은 기다리고, 돌아갈 수 있으면 경로를 다시 계획한다.
-Nav2 가 결국 실패하면 비용 지도의 오래된 표시를 지우고 현재 위치에서 목표까지 경로를 다시 계산한다.
-경로가 있으면 한 번 더 주행하고(오래된 표시 때문이었을 수 있음), 그래도 실패하면 원인을 나눈다.
+시뮬레이션에서 Nav2 가 실패하면 비용 지도를 비우고 다시 계획해 경로가 있으면 재주행한다.
+실기는 현재 비용 지도로 경로만 한 번 확인하며, 브리지가 직접 이동하거나 다시 주행하지 않는다.
   code = BLOCKED_NO_PATH : 경로가 없다 → 통로가 막혀 진입 불가
          NAV_FAILED      : 경로는 있으나 주행 실패(복구 동작 소진 등)
          NO_PROGRESS     : 일정 시간 목표에 가까워지지 못함
@@ -86,6 +86,7 @@ ESCAPE_SPEED = 0.10       # 빠져나오는 속도(m/s)
 ESCAPE_REAR_MIN = 0.22    # 나아가는 쪽(±35도) 라이다 거리가 이 아래면 멈춘다(m). 라이다에서 차체 앞 · 뒤 끝까지가 0.14m
 ESCAPE_CLEAR = 0.40       # 사방 라이다 최소 거리가 이만큼 되면(충돌 구역 0.22 를 넉넉히 벗어나면) 그만 간다(m)
 MAX_RETRIES = 3           # Nav2 목표가 실패했을 때 다시 보내는 횟수
+PHYSICAL_PATH_CHECK_SEC = 5.0  # 실기 경로 확인의 응답 제한(초)
 # 바퀴 명령 형식: ROS 2 Jazzy(실제 터틀봇 · Jazzy 시뮬레이션)는 /cmd_vel 이 TwistStamped, Humble 은 Twist.
 # 제어기 출력(/cmd_vel_nav)도 같은 형식이다(Nav2 enable_stamped_cmd_vel). 시뮬레이션에서 CMD_VEL_STAMPED=0 이면 Twist.
 EXIT_STALL_SEC = 5.0      # 비상구 앞 구역 안에서 이만큼 목표에 가까워지지 못하면 막힌 것으로 보고 바로 끝낸다
@@ -515,6 +516,8 @@ class Bridge(Node):
             g['stalled'] = True
             g['handle'].cancel_goal_async()
             g['progress_at'] = time.monotonic()
+        if PHYSICAL and g and (check := g.get('physical_path_check')) and time.monotonic() >= check['deadline']:
+            self.finish_physical_path_check(g, detail='경로 계산 응답 시간 초과', cancel_plan=True)
 
     def current_map_tf(self):
         try:
@@ -798,6 +801,8 @@ class Bridge(Node):
             old['preempted'] = True
             if old.get('handle'):
                 old['handle'].cancel_goal_async()
+            elif PHYSICAL and old.get('physical_path_check'):
+                self.finish_physical_path_check(old, 'CANCELED', 'PREEMPTED', '새 목표로 교체', cancel_plan=True)
         if not self.nav.server_is_ready():
             self.report(g, 'ABORTED', 'NAV_UNAVAILABLE', '주행 시스템(Nav2)이 준비되지 않음')
             return
@@ -846,6 +851,8 @@ class Bridge(Node):
     def on_result(self, fut, g):
         if g.get('exit_done'):          # 비상구 앞 구역에서 이미 진입 불가로 끝냄(그때 보낸 취소의 결과)
             return
+        if PHYSICAL and g.get('physical_path_check'):
+            return                     # 실기는 이미 경로 확인에 들어갔다
         status = fut.result().status
         extra = {'recoveries': g['recoveries'], 'traveled': round(g['traveled'], 2),
                  'plannedLength': None if g['planned'] is None else round(g['planned'], 2)}
@@ -859,6 +866,9 @@ class Bridge(Node):
         elif g['user_cancel']:
             self.report(g, 'CANCELED', 'CANCELED', '취소 요청', **extra)
         elif PHYSICAL:
+            if status == GoalStatus.STATUS_ABORTED or g['stalled']:
+                self.check_physical_path(g, extra)
+                return
             self.report(g, 'ABORTED', 'NAV_FAILED', 'Nav2가 목적지 이동을 완료하지 못했습니다', **extra)
         elif self.in_exit_zone(g):
             self.exit_blocked(g, 'goal failed')
@@ -869,6 +879,75 @@ class Bridge(Node):
             return
         if self.goal is g:
             self.goal = None
+
+    def check_physical_path(self, g, extra):
+        """기존 비용 지도에서 경로만 확인한다. 바퀴 명령과 Nav2 재주행은 이 경로에서 하지 않는다."""
+        if self.goal is not g:
+            return
+        g['handle'] = None             # 주행은 종료됐다. 이후 핸들은 경로 계산 요청만 가리킨다.
+        check = {'deadline': time.monotonic() + PHYSICAL_PATH_CHECK_SEC, 'extra': extra, 'handle': None}
+        g['physical_path_check'] = check
+        if not self.planner.server_is_ready():
+            return self.finish_physical_path_check(g, detail='경로 계산기가 준비되지 않음')
+
+        def result(future):
+            if self.goal is not g:
+                return
+            try:
+                res = future.result()
+            except Exception:
+                return self.finish_physical_path_check(g, detail='경로 계산 결과를 받지 못함')
+            blocked = (res.status == GoalStatus.STATUS_ABORTED and res.result.error_code in (
+                ComputePathToPose.Result.NO_VALID_PATH, ComputePathToPose.Result.GOAL_OCCUPIED))
+            blocked |= res.status == GoalStatus.STATUS_SUCCEEDED and not res.result.path.poses
+            if blocked:
+                return self.finish_physical_path_check(g, 'ABORTED', 'BLOCKED_NO_PATH',
+                                                       '경로 없음: 현재 비용 지도에 진입 가능한 경로가 없습니다')
+            detail = ('경로는 계산됐으나 현재 주행은 종료됨' if res.status == GoalStatus.STATUS_SUCCEEDED
+                      else f'경로 여부 확인 실패 (계획 오류 {res.result.error_code})')
+            self.finish_physical_path_check(g, detail=detail)
+
+        def accepted(future):
+            try:
+                handle = future.result()
+            except Exception:
+                return self.finish_physical_path_check(g, detail='경로 계산 요청 실패')
+            if self.goal is not g:
+                if handle.accepted:
+                    self.cancel_physical_plan(handle)
+                return
+            if not handle.accepted:
+                return self.finish_physical_path_check(g, detail='경로 계산 요청이 거절됨')
+            check['handle'] = handle
+            try:
+                handle.get_result_async().add_done_callback(result)
+            except Exception:
+                self.finish_physical_path_check(g, detail='경로 계산 결과를 요청하지 못함', cancel_plan=True)
+
+        try:
+            req = ComputePathToPose.Goal(goal=self.pose(g['x'], g['y'], g['yaw']), use_start=False)
+            self.planner.send_goal_async(req).add_done_callback(accepted)
+        except Exception:
+            self.finish_physical_path_check(g, detail='경로 계산을 시작하지 못함')
+
+    def finish_physical_path_check(self, g, state='ABORTED', code=None, detail='', *, cancel_plan=False):
+        if self.goal is not g:         # 취소·교체·시간 초과 이후의 늦은 콜백은 결과를 다시 보고하지 않는다.
+            return
+        check = g['physical_path_check']
+        self.goal = None
+        if code is None:
+            code = 'NO_PROGRESS' if g['stalled'] else 'NAV_FAILED'
+            reason = '목표에 가까워지지 못함' if g['stalled'] else 'Nav2가 목적지 이동을 완료하지 못했습니다'
+            detail = f'{reason} · {detail}' if detail else reason
+        self.report(g, state, code, detail, **check['extra'])
+        if cancel_plan and check['handle']:
+            self.cancel_physical_plan(check['handle'])
+
+    def cancel_physical_plan(self, handle):
+        try:
+            handle.cancel_goal_async()
+        except Exception as exc:
+            self.get_logger().warn(f'실기 경로 계산 취소 실패: {exc}')
 
     def recover(self, g, extra):
         """Nav2 목표가 실패한 뒤: 장애물에 붙어 있으면 먼저 빠져나온다(붙은 자리에서는 출발점이 충돌 구역이라 길이 있어도
@@ -1072,7 +1151,9 @@ class Bridge(Node):
         g = self.goal
         if g and gid in ('*', g['goalId']):
             g['user_cancel'] = True
-            if g.get('handle'):
+            if PHYSICAL and g.get('physical_path_check'):
+                self.finish_physical_path_check(g, 'CANCELED', 'CANCELED', '취소 요청', cancel_plan=True)
+            elif g.get('handle'):
                 g['handle'].cancel_goal_async()
             else:
                 self.report(g, 'CANCELED', 'CANCELED', '취소 요청')
