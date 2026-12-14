@@ -15,9 +15,9 @@ final class DrawnMaps {
                          int width, int height, double originX, double originY) {
     }
 
-    /** 실물 Waffle Pi 지도 old_map(124×75, 0.05m). 바깥벽에서 3칸 여유로 자름. */
+    /** 실물 Waffle Pi 지도 old_map(148×131, 0.05m). 바깥벽에서 3칸 여유로 자름. */
     private static final List<Entry> ENTRIES = List.of(
-            new Entry("/maps/old_map.png", 124, 75, 0.05, -3.94, -1.06, 96, 63, -3.24, -0.76));
+            new Entry("/maps/old_map.png", 148, 131, 0.05, -1.311, -3.978, 108, 90, -0.911, -2.378));
 
     record Drawn(byte[] png, int width, int height, double originX, double originY) {
     }

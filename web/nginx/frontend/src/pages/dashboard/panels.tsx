@@ -348,7 +348,7 @@ function Incidents({ d, open }: PanelProps) {
 
 // ------------------------------------------------------------------ 점검 지점 현황
 function Points({ d, open }: PanelProps) {
-  // 위에서 고른 로봇의 지도(config.map)에 있는 지점만: tb3-sim → 시뮬레이션 P1~P3, waffle-pi → 실물 W1~W3
+  // 위에서 고른 로봇의 지도(config.map)에 있는 지점만: tb3-sim → 시뮬레이션 P1~P3, waffle-pi → 실물 W1
   const map = d.robots.find((r) => r.robotId === d.robotId)?.map;
   const pts = (d.overview?.points ?? []).filter((p) => !!map?.trim() && p.map === map);
   if (!pts.length) return <Empty>이 로봇의 점검 지점이 없습니다</Empty>;

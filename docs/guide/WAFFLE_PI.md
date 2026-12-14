@@ -127,7 +127,7 @@ Jazzy와 Nav2 환경을 source한 셸에서 `python3 ~/team_project3_ros/robot/t
 | 증상 | 확인할 곳 |
 |---|---|
 | 웹에 연결 끊김으로 표시 | 등록된 `rosbridgeUrl`과 Pi의 9090 포트, 웹 서버의 `docker compose logs robot-service` 확인 |
-| 연결됐지만 지도가 없음 | Pi에서 `ros2 topic echo /inspection/map --field info --once`. 5초마다 재발행하며 기대값은 124×75칸, 0.05 m/칸, 원점 (−3.94, −1.06)이다. 원본은 `ros2 topic echo /map --field info --qos-durability transient_local --once`로 확인 |
+| 연결됐지만 지도가 없음 | Pi에서 `ros2 topic echo /inspection/map --field info --once`. 5초마다 재발행하며 기대값은 148×131칸, 0.05 m/칸, 원점 (−1.311, −3.978)이다. 원본은 `ros2 topic echo /map --field info --qos-durability transient_local --once`로 확인 |
 | 지도만 보이고 이동 버튼이 비활성 | 제어권, 초기 위치(웹 '초기 위치 지정' 또는 RViz), `ros2 run tf2_ros tf2_echo map base_footprint`와 `ros2 topic echo /inspection/bridge_status --once`의 `navReady`·`localized` 확인 |
 | 목적지를 보냈지만 이동 실패 | 웹의 실패 이유 확인. 검은 벽·회색 미확인 칸 대신 흰 바닥을 선택하고, RViz에서 실제 라이다 위치·전역 경로·Nav2 lifecycle 상태 확인 |
 | 카메라 수신 없음 또는 촬영 실패 | `/camera/camera_info`와 `/camera/image_raw` 확인. 웹 서버 PC에서 `curl --fail --max-time 5 'http://<Pi IP>:8080/snapshot?topic=/camera/image_raw&type=ros_compressed' -o waffle-test.jpg` 실행 |
