@@ -405,7 +405,42 @@ export interface DemoStatus {
   } | null;
 }
 
+/** 투척 보정 기록 한 줄(관리자 "투척 보정" 탭). 사진 위 점은 사진 가로 · 세로에 대한 0~1 비율 */
+export interface LaunchShot {
+  shot_id: number;
+  robot_id: number;
+  command_id: string;
+  login: string;
+  state: 'SENT' | 'DONE' | 'FAILED';
+  fail_reason: string | null;
+  map: string | null;
+  x: number | null;
+  y: number | null;
+  yaw_deg: number | null;
+  front_m: number | null;
+  has_photo: boolean;
+  target_x: number | null;
+  target_y: number | null;
+  hit_x: number | null;
+  hit_y: number | null;
+  result: LaunchResult | null;
+  note: string | null;
+  created_at: string;
+}
+export type LaunchResult = 'HIT' | 'SHORT' | 'LONG' | 'LEFT' | 'RIGHT' | 'UNSEEN';
+export interface LaunchMark {
+  targetX: number | null; targetY: number | null; hitX: number | null; hitY: number | null;
+  result: LaunchResult | null; note: string | null;
+}
+
 export interface Api {
+  // 투척 보정(관리자)
+  launchFire(robotId: number): Promise<{ shotId: number; state: string }>;
+  launchShots(robotId: number): Promise<LaunchShot[]>;
+  launchShotPhotoUrl(shotId: number): string;
+  launchShotsCsvUrl(robotId: number): string;
+  markLaunchShot(shotId: number, m: LaunchMark): Promise<LaunchShot>;
+  deleteLaunchShot(shotId: number): Promise<void>;
   // 시연(시뮬레이션 전용)
   demo(): Promise<DemoStatus>;
   runDemo(key: string): Promise<DemoStatus>;

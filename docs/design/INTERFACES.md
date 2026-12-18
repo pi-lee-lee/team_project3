@@ -115,7 +115,7 @@
 | 기구 → 브리지 | `ST <ready 0\|1> <remaining\|-1>` | 상태 |
 
 포트 · 속도 · 줄 형식은 브리지 파라미터로 둔다. 기구 쪽 형식이 다르게 정해지면 **이 파일만** 바꾼다(토픽 계약과 서버는 그대로). 시뮬레이션에는 같은 토픽에 답하는 `mock_launcher.py` 를 둔다.
-로봇 연결 설정의 `"launcher": "mock"`은 모의 출동 목표와 모의 기구 메시지를 `/inspection/mock/` 아래로 보낸다. 이 설정은 로봇 코드에 관계없이 적용되며, 개별 토픽 설정보다 우선한다. 실기 런치도 `launcher:=mock`으로 실행해야 모의 출동을 받는다. 실기 런치의 기본값은 `none`이다. 서버는 모의 설정 없이 기구 명령을 보낼 때 시뮬레이션 연결을 확인한다.
+실물 Waffle Pi 의 투척 기구는 아두이노(9600, `FIRE` → `FIRED`, 켜지면 `READY`)이고 `ros/robot/src/arduino_launcher.py` 가 위 토픽 계약을 그대로 따른다(실기 런치 기본값 `launcher:=arduino`). 로봇 연결 설정의 `"launcher": "arduino"`는 기구 명령을 기본 토픽으로, 화재 출동 목표를 출동 전용 토픽(`/inspection/mock/response_goal`, 이름은 예전 그대로)으로 보낸다. `"launcher": "mock"`은 모의 출동 목표와 모의 기구 메시지를 `/inspection/mock/` 아래로 보낸다(예전 실기 모의 시험용). 이 설정들은 개별 토픽 설정보다 우선한다. 서버는 기구 설정 없이 기구 명령을 보낼 때 시뮬레이션 연결을 확인한다. 관리자 "투척 보정" 탭의 시험 발사도 같은 계약(명령 번호 `test-…`)으로 간다.
 
 ### 2.3 젯봇 전용: 정렬과 실시간 감지
 
@@ -718,6 +718,7 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 투척 모드 | 설정 `launch.mode` | `APPROVAL` |
 | 투척 사거리 · 허용 범위 | 설정 `launch.range_m`, `launch.range_tolerance_m` | 1.0, 0.2 |
 | 좌우 조준 범위 | 설정 `launch.aim_tolerance_deg` | 5 |
+| 투척 기구가 카메라 옆에 달린 거리(왼쪽 +) | 설정 `launch.offset_lateral_m` | 0 |
 | 한 번에 쏘는 수 · 기구 추가 값 | 설정 `launch.count`, `launch.params` | 1, `{}` |
 | 도착 후 찾기 횟수 · 회전 각 | 설정 `launch.search_steps`, `launch.search_step_deg` | 4, 20 |
 | 승인 재알림 간격 | 설정 `launch.approval_remind_sec` | 30 |

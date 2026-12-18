@@ -12,6 +12,12 @@ from launch_ros.actions import Node
 from nav2_common.launch import RewrittenYaml
 
 
+def default_usb_port():
+    # 아두이노 등 다른 USB 장치가 ttyACM0 을 차지해도 바퀴 제어판(OpenCR)을 열도록 고유 주소를 먼저 쓴다.
+    by_id = sorted(Path('/dev/serial/by-id').glob('usb-ROBOTIS_OpenCR*'))
+    return str(by_id[0]) if by_id else '/dev/ttyACM0'
+
+
 def generate_launch_description():
     src = Path(__file__).resolve().parent
     config = src / 'config'
@@ -38,11 +44,15 @@ def generate_launch_description():
                                           '(95: 한 장 약 88KB, 40: 약 15KB). 점검 사진은 서버가 원본에서 고화질로 따로 받는다'),
         DeclareLaunchArgument('start_video', default_value=LaunchConfiguration('start_camera'),
                               description='영상 서버를 별도로 켜거나 끌 때 지정'),
-        DeclareLaunchArgument('launcher', default_value='none', choices=['none', 'mock'],
-                              description='none: 기구 없음, mock: 실물 기구 없이 출동과 투척 결과 모의 시험'),
+        DeclareLaunchArgument('launcher', default_value='arduino', choices=['none', 'arduino'],
+                              description='arduino: 아두이노 투척 기구(arduino_launcher.py)를 켜고 화재 출동 목표를 받는다, '
+                                          'none: 기구 없음(출동 목표도 거절)'),
+        DeclareLaunchArgument('usb_port', default_value=default_usb_port(),
+                              description='바퀴 제어판(OpenCR) 포트. 기본은 /dev/serial/by-id 의 OpenCR, 없으면 /dev/ttyACM0'),
         SetEnvironmentVariable('TURTLEBOT3_MODEL', 'waffle_pi'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(tb3 / 'launch' / 'robot.launch.py')),
+            launch_arguments={'usb_port': LaunchConfiguration('usb_port')}.items(),
             condition=IfCondition(LaunchConfiguration('start_base'))),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(nav2 / 'launch' / 'bringup_launch.py')),
@@ -53,13 +63,8 @@ def generate_launch_description():
                        additional_env={'ROBOT_PLATFORM': 'waffle_pi_jazzy',
                                        'WAFFLE_LAUNCHER': LaunchConfiguration('launcher')}, output='screen'),
         ExecuteProcess(cmd=[sys.executable, str(src / 'cmd_vel_watchdog.py')], output='screen'),
-        ExecuteProcess(
-            cmd=[sys.executable, str(src / 'mock_launcher.py'), '--ros-args',
-                 '-r', '/inspection/actuator:=/inspection/mock/actuator',
-                 '-r', '/inspection/actuator_status:=/inspection/mock/actuator_status',
-                 '-r', '/inspection/actuator_state:=/inspection/mock/actuator_state',
-                 '-r', '/inspection/actuator_mock:=/inspection/mock/control'],
-            condition=LaunchConfigurationEquals('launcher', 'mock'), output='screen'),
+        ExecuteProcess(cmd=[sys.executable, str(src / 'arduino_launcher.py')],
+                       condition=LaunchConfigurationEquals('launcher', 'arduino'), output='screen'),
         Node(package='rosbridge_server', executable='rosbridge_websocket', output='screen',
              parameters=[{'port': 9090}]),
         Node(package='rosapi', executable='rosapi_node', output='screen'),

@@ -64,6 +64,8 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private final boolean compressed;
     private final boolean renderOccupancy;
     private final boolean mockLauncher;
+    /** 실물 투척 기구("launcher": "arduino"): 기본 기구 토픽으로 명령을 보내고, 화재 출동 목표는 출동 전용 토픽으로 보낸다. */
+    private final boolean deviceLauncher;
     private final Map<String, String> topics = new HashMap<>();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final ScheduledExecutorService sched = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -111,6 +113,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     public RosbridgeRobotAdapter(String code, JsonNode config) {
         this.code = code;
         this.mockLauncher = "mock".equals(config.path("launcher").textValue());
+        this.deviceLauncher = "arduino".equals(config.path("launcher").textValue());
         this.renderOccupancy = "occupancy".equals(config.path("mapRendering").asText());
         this.url = config.path("rosbridgeUrl").asText();
         this.videoUrl = config.path("videoUrl").asText("");
@@ -148,6 +151,9 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             topics.put("actuator", "/inspection/mock/actuator");
             topics.put("actuatorStatus", "/inspection/mock/actuator_status");
             topics.put("actuatorState", "/inspection/mock/actuator_state");
+        }
+        if (deviceLauncher) {
+            topics.put("mockResponseGoal", "/inspection/mock/response_goal");   // 로봇 측 이름은 그대로(출동 목표 전용 경로)
         }
     }
 
@@ -212,7 +218,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
             advertise("actuator", "std_msgs/msg/String");
             advertise("teleop", "geometry_msgs/msg/Twist");
             advertise("goal", "std_msgs/msg/String");
-            if (mockLauncher) advertise("mockResponseGoal", "std_msgs/msg/String");
+            if (mockLauncher || deviceLauncher) advertise("mockResponseGoal", "std_msgs/msg/String");
             advertise("goalCancel", "std_msgs/msg/String");
             advertise("initialPose", "geometry_msgs/msg/PoseWithCovarianceStamped");
             refreshTopicList();
@@ -506,7 +512,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     @Override
     public void actuate(String commandId, String kind, int count, String paramsJson) {
         if (!actuatorAllowed()) {
-            throw new UnsupportedOperationException("모의 기구 설정 또는 시뮬레이션 연결을 확인해야 합니다");
+            throw new UnsupportedOperationException("로봇 연결 설정의 투척 기구(launcher) 또는 시뮬레이션 연결을 확인해야 합니다");
         }
         ObjectNode data = om.createObjectNode().put("commandId", commandId).put("kind", kind).put("count", count);
         try {
@@ -528,10 +534,10 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         return actuatorAllowed() && System.currentTimeMillis() - actuatorStateAt < 3000 ? actuatorState : null;
     }
 
-    /** 모의 기구 설정이 없으면 확인된 시뮬레이션에서만 기본 기구 토픽으로 명령을 보낸다. */
+    /** 기구 설정(모의 · 실물)이 없으면 확인된 시뮬레이션에서만 기본 기구 토픽으로 명령을 보낸다. */
     private boolean actuatorAllowed() {
         Set<String> tl = topicList;
-        return mockLauncher || (tl != null && tl.contains(SIM_STATUS_TOPIC));
+        return mockLauncher || deviceLauncher || (tl != null && tl.contains(SIM_STATUS_TOPIC));
     }
 
     @Override
@@ -702,7 +708,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
                 z.add(v);
             }
         }
-        String topicKey = mockLauncher && RESPONSE_GOAL_ID.matcher(goalId).matches() ? "mockResponseGoal" : "goal";
+        String topicKey = (mockLauncher || deviceLauncher) && RESPONSE_GOAL_ID.matcher(goalId).matches() ? "mockResponseGoal" : "goal";
         publishString(topicKey, data.toString());
     }
 

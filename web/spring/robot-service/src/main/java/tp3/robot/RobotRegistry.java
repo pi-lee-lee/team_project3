@@ -100,7 +100,7 @@ public class RobotRegistry {
         boolean firstStart = repo.robots().isEmpty();
         String physical = om.createObjectNode().put("map", "old_map").put("physical", true).put("rosbridgeUrl", "ws://" + wafflePiHost + ":9090")
                 .put("videoUrl", "http://" + wafflePiHost + ":8080").put("imageTransport", "compressed")
-                .put("mapRendering", "occupancy").toString();
+                .put("mapRendering", "occupancy").put("launcher", "arduino").toString();
         repo.insertRobotIfMissing("waffle-pi", "Waffle Pi · 실기", "ROSBRIDGE", physical, true);
         String simulation = om.createObjectNode().put("map", "sim").put("physical", false).put("rosbridgeUrl", simRosbridge).put("videoUrl", simVideo)
                 .put("imageTransport", "compressed").toString();

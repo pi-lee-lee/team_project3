@@ -103,7 +103,7 @@ export default function Monitor() {
   );
 }
 
-function StatusCard({ s }: { s: RobotStatus | null }) {
+export function StatusCard({ s }: { s: RobotStatus | null }) {
   return (
     <div className="card">
       <div className={s?.connected ? 'ok' : 'bad'}><Icon name={s?.connected ? 'checkmark.circle.fill' : 'xmark.circle.fill'} size={16} /> {s?.connected ? '연결 정상' : '연결 끊김'}</div>
@@ -120,7 +120,7 @@ function StatusCard({ s }: { s: RobotStatus | null }) {
 }
 
 // ------------------------------------------------------------------ 카메라 모드
-function CameraView({ robotId, s, iHold, canAcquire, onAcquire }: {
+export function CameraView({ robotId, s, iHold, canAcquire, onAcquire }: {
   robotId: number; s: RobotStatus | null; iHold: boolean; canAcquire: boolean; onAcquire: () => void;
 }) {
   const api = useApi();

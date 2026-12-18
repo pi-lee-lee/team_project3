@@ -107,6 +107,12 @@ export const httpApi: Api = {
   releaseControl: (id) => post(`/api/robots/${id}/control/release`),
   estop: (id) => post(`/api/robots/${id}/estop`),
   adminRobots: () => get('/api/admin/robots'),
+  launchFire: (robotId) => post(`/api/admin/launch-test/robots/${robotId}/fire`),
+  launchShots: (robotId) => get(`/api/admin/launch-test/robots/${robotId}/shots`),
+  launchShotPhotoUrl: (shotId) => `/api/admin/launch-test/shots/${shotId}/photo`,
+  launchShotsCsvUrl: (robotId) => `/api/admin/launch-test/robots/${robotId}/shots.csv`,
+  markLaunchShot: (shotId, m) => call('PUT', `/api/admin/launch-test/shots/${shotId}`, m),
+  deleteLaunchShot: (shotId) => call('DELETE', `/api/admin/launch-test/shots/${shotId}`),
   saveRobot: (r) =>
     r.robotId
       ? call('PUT', `/api/admin/robots/${r.robotId}`, r)

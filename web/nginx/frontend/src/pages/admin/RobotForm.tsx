@@ -91,7 +91,7 @@ export default function RobotForm() {
 
       <Group footer="실제 로봇: rosbridgeUrl 을 ws://로봇IP:9090, videoUrl 을 http://로봇IP:8080 으로 바꾸고 로봇에서 rosbridge·web_video_server·목표 브리지를 실행합니다. 카메라는 압축 토픽(compressed_image_transport)을 발행해야 합니다.">
         <Field stack label="연결 설정 (rosbridge 주소, 영상 주소, 토픽 이름)"
-          hint={'실물 기구 없이 출동·투척을 시험하려면 "launcher": "mock"을 넣고, Pi도 launcher:=mock으로 실행합니다.'}>
+          hint={'아두이노 투척 기구를 단 실물 로봇은 "launcher": "arduino"를 넣습니다(Pi 런치 기본값과 같음). 화재 출동 목표와 투척 명령이 이 설정이 있을 때만 갑니다.'}>
           <textarea rows={14} value={config} spellCheck={false} className="mono" onChange={(e) => setConfig(e.target.value)} />
         </Field>
       </Group>

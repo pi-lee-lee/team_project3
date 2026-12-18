@@ -18,6 +18,7 @@ const GROUPS: { header: string; footer?: string; items: [key: string, label: str
       ['launch.range_m', '사거리 (m)', 'number', '화재 위치에서 이만큼 떨어진 곳에 선다'],
       ['launch.range_tolerance_m', '사거리 허용 범위 (m)', 'number', '정확한 사거리에 설 자리가 없을 때 이만큼 가깝거나 먼 자리도 후보로 본다'],
       ['launch.aim_tolerance_deg', '조준 범위 (°)', 'number', '대상이 정면에서 이 각도 안에 있어야 자동 투척한다'],
+      ['launch.offset_lateral_m', '투척 기구 옆 거리 (m)', 'number', '투척 기구가 카메라에서 왼쪽으로 떨어진 거리(오른쪽이면 -). 조준할 때 기구가 대상을 향하도록 그만큼 더 돈다'],
       ['launch.count', '한 번에 쏘는 수', 'number', ''],
       ['launch.search_steps', '재판독 횟수', 'number', '도착 뒤 열원이 안 보이면 이 횟수까지 다시 본다'],
       ['launch.approval_remind_sec', '승인 재알림 간격 (초)', 'number', '0 이면 다시 알리지 않는다'],

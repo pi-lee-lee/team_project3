@@ -2,7 +2,7 @@
 
 서버와의 약속(모두 std_msgs/String, JSON):
   /inspection/goal          ← {"goalId": "...", "x": 1.0, "y": 0.0, "yaw": 0.0}   (지도 좌표, yaw 는 rad)
-  /inspection/mock/response_goal ← 같은 형식의 Waffle Pi 모의 출동 목표 (`launcher:=mock`에서만 수락)
+  /inspection/mock/response_goal ← 같은 형식의 Waffle Pi 화재 출동 목표 (투척 기구를 켠 `launcher:=arduino`에서만 수락)
   /inspection/goal_cancel   ← {"goalId": "..."}  ("*" 이면 전부 취소)
   /inspection/goal_status   → {"goalId", "state": ACTIVE|SUCCEEDED|ABORTED|CANCELED, "code", "reason",
                                "detoured", "recoveries", "plannedLength", "traveled"}
@@ -107,7 +107,7 @@ SHADOW_STEP = 0.05
 SHADOW_DEPTH = 0.3        # 보인 면에서 뒤로(면에 수직으로) 채우는 깊이(m) = 장애물의 몸통으로 보는 두께. 지도의 벽을 만나면 거기서 멈춘다
 SHADOW_GOAL_CLEAR = 0.45  # 목표(계획 경로의 끝) 둘레 이 안은 뒤쪽 표시를 찍지 않는다(목표가 충돌 구역이 되면 계획이 거부된다)
 PHYSICAL = os.environ.get('ROBOT_PLATFORM') == 'waffle_pi_jazzy'
-MOCK_RESPONSE = PHYSICAL and os.environ.get('WAFFLE_LAUNCHER') == 'mock'
+MOCK_RESPONSE = PHYSICAL and os.environ.get('WAFFLE_LAUNCHER') in ('arduino', 'mock')   # 출동 목표를 받을지(투척 기구가 있을 때만)
 STAMPED = PHYSICAL or os.environ.get('CMD_VEL_STAMPED', '1') != '0'
 MODE = 'nav' if PHYSICAL else os.environ.get('SIM_MODE', 'nav')
 
@@ -752,7 +752,7 @@ class Bridge(Node):
         # 일반 점검은 <작업>-<순번>, 모의 출동은 <작업>-r<순번> 형식이다.
         if mock_response:
             if not MOCK_RESPONSE or not re.fullmatch(r'[1-9][0-9]*-r[1-9][0-9]*', goal_id):
-                return '모의 출동은 launcher:=mock에서 출동 목표만 받습니다'
+                return '출동 경로는 launcher:=arduino 에서 출동 목표만 받습니다'
         elif not (goal_id.startswith('manual-') or re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*', goal_id)):
             return '이 경로는 관제 지도 목표와 일반 점검 목표만 받습니다. 모의 출동은 전용 경로를 사용하세요'
         m = self.map_msg

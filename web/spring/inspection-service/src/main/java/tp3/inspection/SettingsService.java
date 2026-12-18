@@ -26,6 +26,7 @@ public class SettingsService {
         DEFAULTS.put("launch.range_m", "1.0");                  // 투척 사거리
         DEFAULTS.put("launch.range_tolerance_m", "0.2");
         DEFAULTS.put("launch.aim_tolerance_deg", "8");          // 대상이 정면에서 이 각도 안에 있어야 자동 투척
+        DEFAULTS.put("launch.offset_lateral_m", "0");           // 투척 기구가 카메라에서 왼쪽으로 떨어진 거리(m, 오른쪽이면 -). 조준할 때 기구가 대상을 향하게 그만큼 더 돈다
         DEFAULTS.put("launch.count", "1");
         DEFAULTS.put("launch.params", "{}");                    // 기구가 받는 추가 값(세기 등)의 자리
         DEFAULTS.put("launch.search_steps", "3");               // 도착 후 재판독을 다시 해 보는 횟수

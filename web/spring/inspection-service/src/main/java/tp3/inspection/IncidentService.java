@@ -653,6 +653,13 @@ public class IncidentService {
                 // 화면 가운데에서 벗어난 정도 → 각도. 왼쪽이 +
                 double cx = (bbox.get(0).asDouble() + bbox.get(2).asDouble()) / 2;
                 double bearing = (0.5 - cx) * settings.number("camera.hfov_deg");
+                // 투척 기구가 카메라 옆(왼쪽 +)에 달려 있으면, 카메라가 아니라 기구가 대상을 향하도록 그만큼 더 돈다.
+                // 사거리만큼 떨어져 선다고 보고, 기구 쪽에서 본 대상 방향 = 카메라 방향 - atan(옆 거리 / 사거리)
+                double offset = settings.number("launch.offset_lateral_m");
+                if (offset != 0) {
+                    out.put("cameraBearingDeg", Math.round(bearing * 10) / 10.0);
+                    bearing -= Math.toDegrees(Math.atan2(offset, Math.max(0.3, settings.number("launch.range_m"))));
+                }
                 out.put("bearingDeg", Math.round(bearing * 10) / 10.0);
                 out.put("aimed", Math.abs(bearing) <= settings.number("launch.aim_tolerance_deg"));
                 out.put("cut", bbox.get(0).asDouble() < 0.02 || bbox.get(2).asDouble() > 0.98);   // 판이 사진 끝에 잘림

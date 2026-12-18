@@ -251,8 +251,8 @@ public class RobotController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지도 이름은 양쪽 공백 없이 64자 이내로 입력하세요");
         if (c.has("physical") && !c.path("physical").isBoolean())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실물 여부는 참 또는 거짓이어야 합니다");
-        if (c.has("launcher") && !"mock".equals(c.path("launcher").textValue()))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "launcher는 \"mock\"만 지정할 수 있습니다");
+        if (c.has("launcher") && !Set.of("mock", "arduino").contains(c.path("launcher").asText()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "launcher는 \"arduino\"(실물 기구) 또는 \"mock\"(모의)만 지정할 수 있습니다");
         return c.toString();
     }
 

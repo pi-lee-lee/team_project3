@@ -16,6 +16,7 @@ import PointForm from './pages/admin/PointForm';
 import AnalysisCriteria from './pages/admin/AnalysisCriteria';
 import Audit from './pages/admin/Audit';
 import SystemStatus from './pages/admin/SystemStatus';
+import LaunchTest from './pages/admin/LaunchTest';
 import Monitor from './pages/user/Monitor';
 import Tasks from './pages/user/Tasks';
 import TaskDetail from './pages/user/TaskDetail';
@@ -111,6 +112,7 @@ export default function App() {
           <Route path="/admin/audit" element={<Audit />} />
           <Route path="/admin/system" element={<SystemStatus />} />
           <Route path="/admin/demo" element={<Demo />} />
+          <Route path="/admin/launch-test" element={<LaunchTest />} />
         </Route>
         <Route element={<Shell area="user" roles={USER_ROLES} />}>
           <Route path="/app/monitor" element={<Monitor />} />
@@ -141,7 +143,8 @@ const MENUS: Record<'admin' | 'user', [string, string, string][]> = {
   admin: [
     ['/admin/users', '사용자', 'person.2'], ['/admin/robots', '로봇', 'cpu'], ['/admin/points', '점검 지점', 'mappin.and.ellipse'],
     ['/admin/analysis', '분석 기준', 'slider.horizontal.3'], ['/admin/audit', '감사 로그', 'list.bullet.clipboard'],
-    ['/admin/demo', '시연', 'play.fill'], ['/admin/settings', '설정', 'gearshape'], ['/admin/system', '시스템', 'server.rack'],
+    ['/admin/demo', '시연', 'play.fill'], ['/admin/launch-test', '투척 보정', 'target'], ['/admin/settings', '설정', 'gearshape'],
+    ['/admin/system', '시스템', 'server.rack'],
   ],
   user: [
     ['/app/monitor', '관제', 'video'], ['/app/plans', '점검', 'calendar.badge.clock'], ['/app/tasks', '작업', 'checklist'],
