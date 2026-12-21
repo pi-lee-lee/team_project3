@@ -592,6 +592,15 @@ public class IncidentService {
         return true;
     }
 
+    /**
+     * 투척 기구가 카메라 옆(왼쪽 +)에 달려 있으면, 판을 카메라 가운데에 둔 뒤 기구가 판을 향하도록 더 돌아야 하는 각도(°, 오른쪽으로).
+     * 사거리만큼 떨어져 선다고 보고 atan(옆 거리 / 사거리).
+     */
+    private double launcherOffsetDeg() {
+        double offset = settings.number("launch.offset_lateral_m");
+        return offset == 0 ? 0 : Math.toDegrees(Math.atan2(offset, Math.max(0.3, settings.number("launch.range_m"))));
+    }
+
     /** 화재 위치를 잴 때 남긴 사거리 보정(m). 없으면 0. */
     private double rangeAdjust(long id) {
         return jdbc.sql("""
@@ -677,13 +686,41 @@ public class IncidentService {
         if (!hot && attempt < max) {
             return;          // 아직 안 보인다 — 다음 틱에 다시 본다
         }
+        // 판을 사진 가운데에 맞췄으면(aimed) 투척 기구가 카메라 옆에 달린 만큼은 사진을 보지 않고 정해진 각도로 돈다.
+        // 그만큼 돈 뒤의 사진에서는 판이 사진 끝에 걸려 잘리므로(가운데를 잘못 잡는다) 그 사진으로 조준하지 않는다
+        boolean aimed = Boolean.TRUE.equals(res.get("aimed"));
+        if (hot && aimed) {
+            double off = launcherOffsetDeg();
+            if (off != 0) {
+                try {
+                    JsonNode turned = robot.post().uri("/internal/missions/{id}/aim", num(inc.get("task_id")))
+                            .contentType(MediaType.APPLICATION_JSON).body(Map.of("deltaDeg", -off)).retrieve().body(JsonNode.class);
+                    double t = Math.toDegrees(turned == null ? 0 : turned.path("turnedRad").asDouble());
+                    Map<String, Object> d = new LinkedHashMap<>();
+                    d.put("reason", "투척 기구가 카메라 옆에 달린 만큼 더 돎");
+                    d.put("deltaDeg", Math.round(-off * 10) / 10.0);
+                    d.put("turnedDeg", Math.round(t * 10) / 10.0);
+                    if (turned != null && turned.path("stopReason").isTextual()) {
+                        d.put("stopReason", turned.path("stopReason").asText());
+                        aimed = false;
+                    } else if (Math.abs(t + off) > settings.number("launch.aim_tolerance_deg")) {
+                        aimed = false;      // 다 돌지 못했다
+                    }
+                    res.put("launcherOffsetDeg", d.get("turnedDeg"));
+                    event(id, "SYSTEM", "AIM_OFFSET", d, null);
+                } catch (Exception e) {
+                    aimed = false;
+                    event(id, "SYSTEM", "AIM_FAILED", Map.of("reason", "투척 기구 쪽으로 돌지 못함: " + message(e)), null);
+                }
+                res.put("aimed", aimed);
+            }
+        }
         event(id, "SYSTEM", "RECHECKED", res, null);
         if ("NORMAL".equals(grade)) {
             close(id, "DISMISSED", "SYSTEM", "도착 후 재판독이 정상(열원 없음) — 오탐으로 닫음");
             return;
         }
         boolean auto = "AUTO".equals(inc.get("launch_mode"));
-        boolean aimed = Boolean.TRUE.equals(res.get("aimed"));
         if (auto && "EMERGENCY".equals(grade) && aimed) {
             launch(id, "SYSTEM", "자동 투척: 재판독 비상 확인");
             return;
@@ -840,14 +877,8 @@ public class IncidentService {
                 out.put("bbox", bbox);
                 // 화면 가운데에서 벗어난 정도 → 각도. 왼쪽이 +
                 double cx = (bbox.get(0).asDouble() + bbox.get(2).asDouble()) / 2;
+                // 카메라 기준 방향(판을 사진 가운데에 맞추는 데 쓴다). 투척 기구 쪽 보정은 가운데에 맞춘 뒤 따로 돈다(recheck)
                 double bearing = (0.5 - cx) * settings.number("camera.hfov_deg");
-                // 투척 기구가 카메라 옆(왼쪽 +)에 달려 있으면, 카메라가 아니라 기구가 대상을 향하도록 그만큼 더 돈다.
-                // 사거리만큼 떨어져 선다고 보고, 기구 쪽에서 본 대상 방향 = 카메라 방향 - atan(옆 거리 / 사거리)
-                double offset = settings.number("launch.offset_lateral_m");
-                if (offset != 0) {
-                    out.put("cameraBearingDeg", Math.round(bearing * 10) / 10.0);
-                    bearing -= Math.toDegrees(Math.atan2(offset, Math.max(0.3, settings.number("launch.range_m"))));
-                }
                 out.put("bearingDeg", Math.round(bearing * 10) / 10.0);
                 out.put("aimed", Math.abs(bearing) <= settings.number("launch.aim_tolerance_deg"));
                 out.put("cut", bbox.get(0).asDouble() < 0.02 || bbox.get(2).asDouble() > 0.98);   // 판이 사진 끝에 잘림

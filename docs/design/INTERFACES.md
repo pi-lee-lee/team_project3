@@ -660,6 +660,10 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 
 **화재 위치 다시 재기(출동 전):** 감지한 로봇이 순찰을 멈추면, 출동 위치를 계산하기 전에 inspection-service `IncidentService.locate` 가 멈춘 채로 다시 본다. 판이 사진 가운데(`launch.aim_tolerance_deg` 안)에 오도록 제자리에서 돌고(`POST /internal/robots/{id}/turn` `{deltaDeg}`, 미션이 없을 때만 · 판이 안 보이면 감지 자리 쪽 → 왼쪽 20° → 오른쪽 20°), 그 방향의 지도 벽으로 열원 자리를 고친다. 같은 방향의 라이다 거리(`GET /internal/robots/{id}/range?angleDeg=`, ±1.5° 중앙값)와 지도 벽까지 거리의 차이를 사거리 보정(`LOCATED.rangeAdjustM`, ±0.4m 안일 때만)으로 남겨 투척 위치 후보의 사거리에 더한다 — 지도 · 위치 추정 오차와 상관없이 실제 벽에서 `launch.range_m` + 0.1m 에 선다. 사건 기록: `LOCATE_TURNED` · `LOCATED` · `LOCATE_SKIPPED`.
 
+**투척 위치 후보의 정면:** robot-service `Standoff` 가 대상 둘레 0.4m 안의 지도 벽 칸으로 벽의 방향(주성분)을 구해 그 수직을 정면으로 본다(벽 칸이 모자라면 설 수 있는 방향들의 평균). 순서는 사거리가 정확한 것 → 정면에서 벗어난 각도(10° 단위) → 로봇에 가까운 것.
+
+**도착 후 조준:** 판을 사진 가운데(`launch.aim_tolerance_deg` 안)에 맞춘 뒤, 투척 기구가 카메라 옆에 달린 만큼(atan(`launch.offset_lateral_m` / `launch.range_m`))은 사진을 보지 않고 정해진 각도로 더 돈다(`AIM_OFFSET`). 그만큼 돈 뒤의 사진은 판이 사진 끝에 잘려 가운데를 잘못 잡기 때문이다.
+
 **도착 후 판이 안 보일 때:** 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다(`SEARCH_TURNED`). 그래도 못 찾거나 조준 범위 밖이면 승인 요청 사유에 "주의: … 승인하면 지금 방향으로 던짐"을 붙인다(자동 모드는 던지지 않는다).
 
 사건이 열려 있는 동안 대응 로봇의 예약 회차는 실행 버퍼에서 기다린다.
