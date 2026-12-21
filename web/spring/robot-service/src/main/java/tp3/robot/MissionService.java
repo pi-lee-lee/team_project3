@@ -420,6 +420,35 @@ public class MissionService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
             }
         }
+        return rotate(a, deltaRad, () -> run.cancelRequested, checkClearance, "미션 " + missionId);
+    }
+
+    /**
+     * 화재 위치 재기: 미션이 없는(순찰을 멈춘) 로봇을 제자리에서 deltaRad 만큼 돌린다(+ = 반시계).
+     * 감지 직후 열화상 판을 사진 가운데에 두고 라이다로 거리를 재려고 쓴다. 조종 중(제어권)이면 돌리지 않는다.
+     */
+    public Map<String, Object> turnIdle(long robotId, double deltaRad) {
+        if (runningByRobot.containsKey(robotId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇이 미션을 수행 중입니다");
+        }
+        var lease = control.holder(robotId);
+        if (lease != null && "USER".equals(lease.kind())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "사용자가 조종 중입니다");
+        }
+        RobotAdapter a = registry.adapter(robotId);
+        boolean checkClearance = registry.checkBeforeTurn(robotId);
+        if (checkClearance) {
+            String reason = turnBlockedReason(a);
+            if (reason != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
+            }
+        }
+        return rotate(a, deltaRad, () -> runningByRobot.containsKey(robotId), checkClearance, "로봇 " + robotId);
+    }
+
+    /** 오도메트리 방향이 target 만큼 바뀔 때까지 제자리 회전(최대 8초, 한 번에 최대 약 34°). 실제로 돈 각도를 돌려준다. */
+    private Map<String, Object> rotate(RobotAdapter a, double deltaRad, java.util.function.BooleanSupplier cancelled,
+                                       boolean checkClearance, String who) {
         var start = a.state().pose();
         if (start == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 방향(odom)을 알 수 없습니다");
@@ -429,7 +458,7 @@ public class MissionService {
         String stopReason = null;
         long end = System.currentTimeMillis() + 8000;
         try {
-            while (System.currentTimeMillis() < end && !run.cancelRequested) {
+            while (System.currentTimeMillis() < end && !cancelled.getAsBoolean()) {
                 if (checkClearance) {
                     stopReason = turnBlockedReason(a);
                     if (stopReason != null) {
@@ -453,7 +482,7 @@ public class MissionService {
             } catch (RuntimeException e) {
                 if (stopReason == null) throw e;
                 // 연결이 끊기면 정지는 로봇 측 워치독에 맡기고 중단 결과를 반환한다.
-                log.info("미션 {} 로봇 {}: 조준 정지 명령을 보내지 못했습니다 ({})", missionId, run.robotId, e.getMessage());
+                log.info("{}: 회전 정지 명령을 보내지 못했습니다 ({})", who, e.getMessage());
             }
         }
         if (stopReason != null) {

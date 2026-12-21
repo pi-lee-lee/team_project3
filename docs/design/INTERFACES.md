@@ -656,6 +656,11 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 열원 경고 해제 | 순찰 감시 | 다음 순찰에서 그 자리가 연속으로 정상으로 보이면 푼다 |
 
 **순찰 감시(시뮬레이션 · 젯봇이 붙기 전):** 점검 작업이 `RUNNING` 인 동안 inspection-service `PatrolWatchService` 가 1.5초마다 로봇 사진(S2 snapshot, 헤더 `X-Pose`)을 `detect.thermal` 로 판독한다. 판이 사진 가로의 `patrol.watch_min_width` 보다 작으면 넘기고, 같은 등급이 `patrol.watch_confirm` 번 연속이면 판의 방향(`camera.hfov_deg`) · 로봇 위치로 지도에서 그 방향의 벽을 찾아(`POST /internal/robots/{id}/raycast`, 벽에서 로봇 쪽으로 0.1m 당긴 자리) 감지 보고와 같은 길로 넣는다(`detId` = `watch-{로봇}-{등급}-{0.5m 격자}`).
+직전 사진보다 약 6° 넘게 돈 사진은 쓰지 않는다(사진이 위치보다 늦게 와서 방향이 어긋난다).
+
+**화재 위치 다시 재기(출동 전):** 감지한 로봇이 순찰을 멈추면, 출동 위치를 계산하기 전에 inspection-service `IncidentService.locate` 가 멈춘 채로 다시 본다. 판이 사진 가운데(`launch.aim_tolerance_deg` 안)에 오도록 제자리에서 돌고(`POST /internal/robots/{id}/turn` `{deltaDeg}`, 미션이 없을 때만 · 판이 안 보이면 감지 자리 쪽 → 왼쪽 20° → 오른쪽 20°), 그 방향의 지도 벽으로 열원 자리를 고친다. 같은 방향의 라이다 거리(`GET /internal/robots/{id}/range?angleDeg=`, ±1.5° 중앙값)와 지도 벽까지 거리의 차이를 사거리 보정(`LOCATED.rangeAdjustM`, ±0.4m 안일 때만)으로 남겨 투척 위치 후보의 사거리에 더한다 — 지도 · 위치 추정 오차와 상관없이 실제 벽에서 `launch.range_m` + 0.1m 에 선다. 사건 기록: `LOCATE_TURNED` · `LOCATED` · `LOCATE_SKIPPED`.
+
+**도착 후 판이 안 보일 때:** 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다(`SEARCH_TURNED`). 그래도 못 찾거나 조준 범위 밖이면 승인 요청 사유에 "주의: … 승인하면 지금 방향으로 던짐"을 붙인다(자동 모드는 던지지 않는다).
 
 사건이 열려 있는 동안 대응 로봇의 예약 회차는 실행 버퍼에서 기다린다.
 

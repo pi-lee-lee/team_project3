@@ -405,11 +405,16 @@ public class IncidentService {
             }
             return;      // 멈출 때까지 기다린다
         }
+        if (inc.get("task_id") == null && !locate(id, inc, robotId)) {
+            return;      // 화재 위치를 재는 중(돌고 다음 틱에 다시 본다)
+        }
+        inc = row(id);   // 위치를 다시 쟀으면 자리가 바뀌었다
+        double rangeM = (heat(inc) ? settings.number("heat.check_distance_m") : settings.number("launch.range_m")) + rangeAdjust(id);
         JsonNode cands;
         try {
             cands = robot.post().uri("/internal/robots/{id}/standoff", robotId).contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("map", map, "targetX", inc.get("x"), "targetY", inc.get("y"),
-                            "rangeM", heat(inc) ? settings.number("heat.check_distance_m") : settings.number("launch.range_m"),
+                            "rangeM", rangeM,
                             "toleranceM", settings.number("launch.range_tolerance_m"), "max", 6))
                     .retrieve().body(JsonNode.class);
         } catch (Exception e) {
@@ -453,6 +458,155 @@ public class IncidentService {
         state(id, "DISPATCHED");
         event(id, "SYSTEM", "DISPATCHED", Map.of("robotId", robotId, "robotCode", r.path("code").asText(), "taskId", taskId,
                 "candidates", wps.size()), null);
+    }
+
+    /**
+     * 화재 위치 재기(출동 전, 감지한 로봇이 멈춘 뒤): 순찰 중 사진은 로봇이 움직이거나 도는 중이라 사진과 위치의 시각이 어긋나
+     * 열원 자리가 수십 cm 틀릴 수 있다. 그래서 멈춘 채로
+     *  1) 열화상 판이 사진 가운데(조준 허용 각도 안)에 오도록 제자리에서 돈다(판이 안 보이면 감지 자리 쪽 → 왼쪽 → 오른쪽으로 찾는다).
+     *  2) 그 방향으로 지도에서 벽을 찾아 열원 자리를 다시 정하고,
+     *  3) 같은 방향의 라이다 거리와 지도 벽까지 거리의 차이(지도 · 위치 추정 오차)를 사거리 보정으로 남긴다(LOCATED.rangeAdjustM).
+     * 다 끝났거나 할 수 없으면 true(출동으로 넘어간다), 돌았으면 false(다음 틱에 다시 본다).
+     */
+    private boolean locate(long id, Map<String, Object> inc, long robotId) {
+        if (hasEvent(id, "LOCATED") || hasEvent(id, "LOCATE_SKIPPED")) {
+            return true;
+        }
+        Object by = inc.get("detected_by");
+        if (by == null || num(by) != robotId) {
+            event(id, "SYSTEM", "LOCATE_SKIPPED", Map.of("reason", "출동 로봇이 감지한 로봇이 아님 — 감지 자리 그대로"), null);
+            return true;
+        }
+        String map = (String) inc.get("map");
+        int turns = countEvents(id, "LOCATE_TURNED");
+        ResponseEntity<byte[]> snap;
+        try {
+            snap = robot.get().uri("/internal/robots/{id}/snapshot", robotId).retrieve().toEntity(byte[].class);
+        } catch (Exception e) {
+            return skipLocate(id, "사진을 받지 못함: " + message(e));
+        }
+        String pose = snap.getHeaders().getFirst("X-Pose");
+        byte[] img = snap.getBody();
+        if (pose == null || img == null || img.length == 0) {
+            return skipLocate(id, "사진 또는 로봇 위치를 모름");
+        }
+        String[] p = pose.split(",");
+        double rx = Double.parseDouble(p[0]);
+        double ry = Double.parseDouble(p[1]);
+        double ryaw = Double.parseDouble(p[2]);
+        JsonNode cfg = settings.get("detect.thermal");
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("ruleId", 0);
+        rule.put("name", "화재 위치 재기");
+        rule.put("kind", "THERMAL");
+        rule.put("params", cfg.path("params"));
+        rule.put("regions", Map.of());
+        rule.put("grading", cfg.path("grading"));
+        JsonNode res;
+        try {
+            res = rules.check(img, List.of(rule), "INSPECTOR").path("results").path(0);
+        } catch (Exception e) {
+            return skipLocate(id, "판독 실패: " + message(e));
+        }
+        JsonNode bbox = res.path("located").path("bbox");
+        if (!bbox.isArray() || bbox.size() != 4) {
+            if (turns >= 3) {
+                return skipLocate(id, "멈춘 뒤 판을 다시 찾지 못함 — 감지 자리 그대로");
+            }
+            // 감지 자리 쪽을 먼저 보고, 그래도 없으면 왼쪽 20°, 오른쪽 20°
+            double delta = turns == 0
+                    ? Math.toDegrees(Math.atan2(Math.sin(Math.atan2(num2(inc.get("y")) - ry, num2(inc.get("x")) - rx) - ryaw),
+                    Math.cos(Math.atan2(num2(inc.get("y")) - ry, num2(inc.get("x")) - rx) - ryaw)))
+                    : turns == 1 ? 20 : -40;
+            return turnToLocate(id, robotId, delta, "판이 안 보여 찾는 중");
+        }
+        double cx = (bbox.get(0).asDouble() + bbox.get(2).asDouble()) / 2;
+        double bearing = (0.5 - cx) * settings.number("camera.hfov_deg");          // 카메라 기준, 왼쪽이 +
+        if (Math.abs(bearing) > settings.number("launch.aim_tolerance_deg") && turns < 4) {
+            return turnToLocate(id, robotId, bearing, "판을 가운데로");
+        }
+        double angle = ryaw + Math.toRadians(bearing);
+        JsonNode hit;
+        Double lidar;
+        try {
+            hit = robot.post().uri("/internal/robots/{id}/raycast", robotId).contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("map", map, "x", rx, "y", ry, "angleRad", angle, "maxM", 6.0)).retrieve().body(JsonNode.class);
+            JsonNode rg = robot.get().uri("/internal/robots/{id}/range?angleDeg={a}", robotId, bearing).retrieve().body(JsonNode.class);
+            lidar = rg != null && rg.path("rangeM").isNumber() ? rg.path("rangeM").asDouble() : null;
+        } catch (Exception e) {
+            return skipLocate(id, "벽 · 라이다 거리를 재지 못함: " + message(e));
+        }
+        if (hit == null || !hit.path("hit").isObject()) {
+            return skipLocate(id, "그 방향으로 지도에 벽이 없음 — 감지 자리 그대로");
+        }
+        double nx = Math.round(hit.path("hit").path("x").asDouble() * 100) / 100.0;
+        double ny = Math.round(hit.path("hit").path("y").asDouble() * 100) / 100.0;
+        double mapM = hit.path("hit").path("distanceM").asDouble();
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("from", List.of(inc.get("x"), inc.get("y")));
+        d.put("x", nx);
+        d.put("y", ny);
+        d.put("bearingDeg", Math.round(bearing * 10) / 10.0);
+        d.put("grade", res.path("grade").asText("UNKNOWN"));
+        d.put("mapM", Math.round(mapM * 1000) / 1000.0);
+        double adjust = 0;
+        if (lidar != null) {
+            d.put("lidarM", Math.round(lidar * 1000) / 1000.0);
+            // 지도 벽까지 거리 - 실제(라이다) 거리. 지도 벽이 실제보다 가까이 그려져 있으면 음수 → 그만큼 사거리를 줄여야 실제 거리가 맞는다
+            double diff = mapM - lidar;
+            if (Math.abs(diff) <= 0.4) {
+                adjust = Math.round(diff * 1000) / 1000.0;
+            } else {
+                d.put("note", "라이다와 지도 거리가 너무 달라(다른 물체가 가렸을 수 있음) 사거리 보정은 하지 않음");
+            }
+        } else {
+            d.put("note", "라이다 거리를 모름 — 사거리 보정 없음");
+        }
+        d.put("rangeAdjustM", adjust);
+        jdbc.sql("UPDATE incident SET x = ?, y = ?, updated_at = now() WHERE incident_id = ?").params(nx, ny, id).update();
+        event(id, "SYSTEM", "LOCATED", d, null);
+        log.info("사건 #{} 위치 다시 잼: {} → ({}, {}) 라이다 {} 지도 {} 보정 {}", id, d.get("from"), nx, ny, lidar, mapM, adjust);
+        return true;
+    }
+
+    private boolean turnToLocate(long id, long robotId, double deltaDeg, String why) {
+        try {
+            JsonNode t = robot.post().uri("/internal/robots/{id}/turn", robotId).contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("deltaDeg", deltaDeg)).retrieve().body(JsonNode.class);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("reason", why);
+            d.put("deltaDeg", Math.round(deltaDeg * 10) / 10.0);
+            d.put("turnedDeg", Math.round(Math.toDegrees(t == null ? 0 : t.path("turnedRad").asDouble()) * 10) / 10.0);
+            if (t != null && t.path("stopReason").isTextual()) {
+                d.put("stopReason", t.path("stopReason").asText());
+            }
+            event(id, "SYSTEM", "LOCATE_TURNED", d, null);
+            return false;
+        } catch (Exception e) {
+            return skipLocate(id, "제자리 회전 실패: " + message(e));
+        }
+    }
+
+    private boolean skipLocate(long id, String reason) {
+        event(id, "SYSTEM", "LOCATE_SKIPPED", Map.of("reason", reason), null);
+        return true;
+    }
+
+    /** 화재 위치를 잴 때 남긴 사거리 보정(m). 없으면 0. */
+    private double rangeAdjust(long id) {
+        return jdbc.sql("""
+                        SELECT (detail->>'rangeAdjustM')::float8 FROM incident_event
+                        WHERE incident_id = ? AND type = 'LOCATED' ORDER BY event_id DESC LIMIT 1""")
+                .param(id).query(Double.class).optional().orElse(0.0);
+    }
+
+    private int countEvents(long id, String type) {
+        return jdbc.sql("SELECT count(*) FROM incident_event WHERE incident_id = ? AND type = ?").params(id, type)
+                .query(Long.class).single().intValue();
+    }
+
+    private static double num2(Object o) {
+        return ((Number) o).doubleValue();
     }
 
     /** 설정된 로봇 → 없으면 연결된 로봇 가운데 한가한 것 → 그것도 없으면 연결된 아무 로봇(점검을 멈추고 보낸다). */
@@ -513,6 +667,13 @@ public class IncidentService {
         if (aimTries < 3 && (hot || Boolean.TRUE.equals(res.get("cut"))) && aim(id, inc, res, aimTries)) {
             return;          // 다음 틱에 다시 본다
         }
+        // 판이 사진에 아예 없으면(감지 자리가 틀려 엉뚱한 쪽을 보고 섰다) 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다
+        boolean found = res.get("bbox") != null;
+        int searchTries = prev.path("searchTries").asInt(0);
+        res.put("searchTries", searchTries);
+        if (!found && attempt >= Math.min(2, max) && searchTries < 2 && search(id, inc, res, searchTries == 0 ? 15 : -30)) {
+            return;
+        }
         if (!hot && attempt < max) {
             return;          // 아직 안 보인다 — 다음 틱에 다시 본다
         }
@@ -527,9 +688,14 @@ public class IncidentService {
             launch(id, "SYSTEM", "자동 투척: 재판독 비상 확인");
             return;
         }
-        String why = !auto ? "승인 모드"
+        // 조준이 안 된 채로 승인을 묻게 되면 그 사실을 사유에 크게 남긴다(승인하면 지금 방향으로 던진다)
+        String warn = !found ? "대상을 찾지 못함 — 조준 안 됨, 승인하면 지금 방향으로 던짐"
+                : !aimed ? String.format("조준 범위 밖(%.1f°) — 승인하면 지금 방향으로 던짐", ((Number) res.get("bearingDeg")).doubleValue())
+                : null;
+        String why = !auto ? (warn == null ? "승인 모드" : "주의: " + warn)
                 : !"EMERGENCY".equals(grade) ? "자동 투척 조건 미달: 재판독이 비상이 아님(" + RuleService.GRADE_KO.getOrDefault(grade, grade) + ")"
-                : "자동 투척 조건 미달: 대상이 조준 범위 밖";
+                        + (warn == null ? "" : " · " + warn)
+                : "자동 투척 조건 미달: 대상이 조준 범위 밖" + (warn == null ? "" : " · " + warn);
         state(id, "AWAITING_APPROVAL");
         event(id, "SYSTEM", "APPROVAL_REQUESTED", Map.of("reason", why), null);
         jdbc.sql("UPDATE alert SET detail = ?, state = 'OPEN', updated_at = now() WHERE dedup_key = ? AND state <> 'RESOLVED'")
@@ -588,6 +754,28 @@ public class IncidentService {
             }
             case "NORMAL" -> close(id, "DISMISSED", "SYSTEM", "열원 확인: 가 보니 정상 — 기록만 남김");
             default -> close(id, "DISMISSED", "SYSTEM", "열원 확인: 사진에서 열화상 판을 찾지 못함 — 기록만 남김");
+        }
+    }
+
+    /** 도착 후 판이 안 보일 때 제자리에서 deltaDeg 만큼 돌려 찾는다. 돌렸으면 true(재판독 횟수를 처음부터 다시 센다). */
+    private boolean search(long id, Map<String, Object> inc, Map<String, Object> res, double deltaDeg) {
+        int tries = ((Number) res.get("searchTries")).intValue();
+        try {
+            JsonNode turned = robot.post().uri("/internal/missions/{id}/aim", num(inc.get("task_id")))
+                    .contentType(MediaType.APPLICATION_JSON).body(Map.of("deltaDeg", deltaDeg)).retrieve().body(JsonNode.class);
+            res.put("searchTries", tries + 1);
+            res.put("attempt", 0);
+            jdbc.sql("UPDATE incident SET recheck = CAST(? AS jsonb) WHERE incident_id = ?").params(text(res), id).update();
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("reason", "도착 후 판이 안 보여 둘러봄");
+            detail.put("deltaDeg", deltaDeg);
+            detail.put("turnedDeg", Math.round(Math.toDegrees(turned == null ? 0 : turned.path("turnedRad").asDouble()) * 10) / 10.0);
+            event(id, "SYSTEM", "SEARCH_TURNED", detail, null);
+            return true;
+        } catch (Exception e) {
+            res.put("searchTries", 2);
+            event(id, "SYSTEM", "SEARCH_FAILED", Map.of("reason", message(e)), null);
+            return false;
         }
     }
 

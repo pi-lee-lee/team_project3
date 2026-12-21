@@ -49,7 +49,7 @@ public class PatrolWatchService {
     }
 
     private final Map<Long, Track> tracks = new ConcurrentHashMap<>();
-    private static final double MAX_TURN_RAD = 0.25;   // 직전 사진(1.5초 전)보다 이만큼 넘게 돌았으면 돌고 있는 중 — 방향이 어긋나 쓰지 않는다
+    private static final double MAX_TURN_RAD = 0.1;    // 직전 사진(1.5초 전)보다 이만큼(약 6°) 넘게 돌았으면 돌고 있는 중 — 사진이 위치보다 늦게 와서 방향이 어긋나 쓰지 않는다(정확한 자리는 출동 전에 멈춰서 다시 잰다)
     private static final double EDGE = 0.02;           // 판이 사진 끝에 걸림(잘림) — 기록에만 남긴다
     private static final double AGREE_M = 0.5;         // 연속 사진들의 열원 자리가 이 안에 모여야 같은 열원으로 본다
 

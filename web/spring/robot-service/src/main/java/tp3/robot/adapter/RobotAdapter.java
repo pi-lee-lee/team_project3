@@ -73,6 +73,14 @@ public interface RobotAdapter extends AutoCloseable {
         return null;
     }
 
+    /**
+     * 로봇 정면 기준 angleRad 방향(+ = 왼쪽)의 라이다 거리(m): 그 방향 ±halfWidthRad 안 유효한 값들의 중앙값.
+     * 최근 스캔이 없거나 그 방향에 반사점이 없으면 null. 화재 위치를 잴 때(멈춰서 판을 정면에 둔 뒤) 쓴다.
+     */
+    default Double rangeAt(double angleRad, double halfWidthRad) {
+        return null;
+    }
+
     /** 데이터 종류 → VERIFIED(데이터 수신) / SUPPORTED(토픽 있음) / UNSUPPORTED(토픽 없음) / UNKNOWN. */
     Map<String, String> capabilities();
 

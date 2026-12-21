@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashMap;
@@ -67,6 +68,20 @@ public class InternalController {
     @PostMapping("/missions/{id}/aim")
     public Map<String, Object> aim(@PathVariable long id, @RequestBody JsonNode body) {
         return missions.aim(id, Math.toRadians(body.path("deltaDeg").asDouble()));
+    }
+
+    /** 화재 위치 재기: 미션이 없는 로봇을 제자리에서 돌린다. body: {"deltaDeg": 9.6} (+ = 왼쪽으로) */
+    @PostMapping("/robots/{id}/turn")
+    public Map<String, Object> turn(@PathVariable long id, @RequestBody JsonNode body) {
+        return missions.turnIdle(id, Math.toRadians(body.path("deltaDeg").asDouble()));
+    }
+
+    /** 로봇 정면 기준 angleDeg 방향(+ = 왼쪽)의 라이다 거리(±1.5° 중앙값). → {"rangeM": 1.72 또는 null} */
+    @GetMapping("/robots/{id}/range")
+    public Map<String, Object> range(@PathVariable long id, @RequestParam(defaultValue = "0") double angleDeg) {
+        Map<String, Object> out = new HashMap<>();
+        out.put("rangeM", registry.adapter(id).rangeAt(Math.toRadians(angleDeg), Math.toRadians(1.5)));
+        return out;
     }
 
     /** 투척 명령. body: {"commandId", "kind": "LAUNCH", "count": 1, "params": {}} — 결과는 미션의 사건 기록으로 간다. */

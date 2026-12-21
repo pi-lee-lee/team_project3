@@ -667,6 +667,32 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     }
 
     @Override
+    public Double rangeAt(double angleRad, double halfWidthRad) {
+        ScanClearance scan = scanClearance;
+        double[] rs = scanRanges;
+        if (rs == null || scan == null || System.nanoTime() - scan.receivedAtNanos() > SCAN_MAX_AGE_NANOS) {
+            return null;
+        }
+        java.util.List<Double> vals = new java.util.ArrayList<>();
+        for (int i = 0; i < rs.length; i++) {
+            double r = rs[i];
+            if (Double.isNaN(r) || Double.isInfinite(r) || r <= scanRangeMin || r >= scanRangeMax) {
+                continue;
+            }
+            double a = scanAngleMin + i * scanAngleInc;
+            double d = Math.atan2(Math.sin(a - angleRad), Math.cos(a - angleRad));
+            if (Math.abs(d) <= halfWidthRad) {
+                vals.add(r);
+            }
+        }
+        if (vals.isEmpty()) {
+            return null;
+        }
+        java.util.Collections.sort(vals);
+        return vals.get(vals.size() / 2);
+    }
+
+    @Override
     public Map<String, String> capabilities() {
         Map<String, String> caps = new LinkedHashMap<>();
         long now = System.currentTimeMillis();
