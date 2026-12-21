@@ -2,11 +2,14 @@
 
 서버와의 약속은 mock_launcher.py 와 같다(모두 std_msgs/String, JSON):
   /inspection/actuator         ← {"commandId": "...", "kind": "LAUNCH", "count": 1, "params": {}}
+                                   params.angle(0~180) 이 있으면 그 각도로 던진다(없으면 아두이노에 저장된 기본 각도).
+                                   kind "CONFIG", params {"set": {"FIRE": 170, "IDLE": 0, "HOLD": 600, "RETURN": 1000}} 은
+                                   아두이노 기본값을 바꾸고(params 가 비면 읽기만), DONE 의 reason 에 "CONF ..." 를 담는다(fire.py 용).
   /inspection/actuator_status  → {"commandId", "state": ACCEPTED|DONE|FAILED, "code", "reason", "launched"}
   /inspection/actuator_state   → {"ready": bool, "remaining": null, "fault": ""}  (1초마다)
 
-아두이노와의 약속(9600, 줄 단위): 켜지면 READY, "FIRE" → 투척 후 "FIRED". (BUZ_ON / BUZ_OFF 는 쓰지 않는다)
-  아두이노 코드: 서보 신호 9번 핀, Timer1 고속 PWM. 대기 · 투척 각도는 아두이노 쪽 상수다.
+아두이노와의 약속(9600, 줄 단위): 켜지면 READY, "FIRE" / "FIRE 160" → 투척 후 "FIRED", "SET 키 값" / "GET" → "CONF ...".
+  아두이노 코드: ros/robot/arduino/fire_launcher_fast. 서보 신호 9번 핀, Timer1 고속 PWM. 각도 · 시간은 아두이노 EEPROM 에 저장.
 
 포트: LAUNCHER_PORT 환경변수. 없으면 /dev/serial/by-id 에서 바퀴 제어판(OpenCR) · 라이다(CP210x)를 뺀 장치 하나를 쓴다.
 아두이노가 빠지거나 응답이 끊기면 ready=false(fault 에 이유)로 알리고, 2초마다 다시 찾아 연결한다.
@@ -30,7 +33,7 @@ except ImportError:                       # pyserial 이 없으면 노드는 뜨
 
 BAUD = 9600
 BOOT_WAIT = 2.5           # 포트를 열면 우노가 다시 켜진다. READY 를 기다리는 시간(초)
-FIRE_TIMEOUT = float(os.environ.get('LAUNCHER_FIRE_TIMEOUT', '') or 5.0)
+FIRE_TIMEOUT = float(os.environ.get('LAUNCHER_FIRE_TIMEOUT', '') or 10.0)   # 머무는 시간 + 천천히 돌아오는 시간보다 길게
 RECONNECT_SEC = 2.0
 KEEP_RESULTS = 200
 BY_ID = '/dev/serial/by-id'
@@ -94,6 +97,12 @@ class ArduinoLauncher(Node):
             line = ser.readline().decode('utf-8', 'ignore').strip()
             ready = line == 'READY'
         if not ready:
+            # 포트를 열어도 다시 켜지지 않게(-hupcl) 해 둔 경우: 이미 켜져 있으니 GET 으로 살아 있는지 본다
+            ser.write(b'GET\n')
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end and not ready:
+                ready = ser.readline().decode('utf-8', 'ignore').strip().startswith('CONF')
+        if not ready:
             ser.close()
             self.set_fault('아두이노가 READY 를 보내지 않음(투척 코드가 올라가 있는지 확인)')
             return
@@ -150,13 +159,24 @@ class ArduinoLauncher(Node):
             command_id = str(d['commandId'])
             kind = str(d.get('kind', 'LAUNCH'))
             count = int(d.get('count', 1))
+            params = d.get('params') or {}
+            if not isinstance(params, dict):
+                params = {}
         except (ValueError, KeyError, TypeError) as e:
             self.get_logger().warn(f'invalid actuator command: {e}')
             return
         if command_id in self.results:      # 재전송: 다시 쏘지 않는다
             self.status_pub.publish(String(data=json.dumps(self.results[command_id], ensure_ascii=False)))
             return
-        if kind != 'LAUNCH' or count < 1:
+        angle = None
+        if kind == 'LAUNCH' and params.get('angle') is not None:
+            try:
+                angle = int(params['angle'])
+            except (TypeError, ValueError):
+                angle = -1
+            if not 0 <= angle <= 180:
+                return self.send(command_id, 'FAILED', 'UNSUPPORTED', f'각도는 0~180: {params.get("angle")}')
+        if kind not in ('LAUNCH', 'CONFIG') or count < 1:
             return self.send(command_id, 'FAILED', 'UNSUPPORTED', f'지원하지 않는 명령: {kind} x{count}')
         if self.busy is not None:
             return self.send(command_id, 'FAILED', 'NOT_READY', f'다른 명령 실행 중({self.busy})')
@@ -165,13 +185,51 @@ class ArduinoLauncher(Node):
         self.busy = command_id
         self.send(command_id, 'ACCEPTED')
         self.publish_state()
-        threading.Thread(target=self.fire, args=(command_id, count), daemon=True).start()
+        if kind == 'CONFIG':
+            threading.Thread(target=self.configure, args=(command_id, params.get('set') or {}), daemon=True).start()
+        else:
+            threading.Thread(target=self.fire, args=(command_id, count, angle), daemon=True).start()
 
-    def fire(self, command_id, count):
+    def configure(self, command_id, values):
+        try:
+            lines = [f'SET {str(k).upper()} {int(v)}' for k, v in values.items()] or ['GET']
+            conf = ''
+            for line in lines:
+                conf = self.ask(line)
+                if not conf.startswith('CONF'):
+                    self.send(command_id, 'FAILED', 'UNSUPPORTED', f'{line} → {conf or "응답 없음"}')
+                    return
+            self.send(command_id, 'DONE', reason=conf)
+            self.get_logger().info(f'{command_id}: {conf}')
+        except (TypeError, ValueError) as e:
+            self.send(command_id, 'FAILED', 'UNSUPPORTED', f'설정 값 오류: {e}')
+        except (OSError, serial.SerialException) as e:
+            self.send(command_id, 'FAILED', 'IO', f'시리얼 오류: {e}')
+            self.drop(f'연결 끊김: {e}')
+        finally:
+            self.busy = None
+            self.publish_state()
+
+    def ask(self, line):
+        """한 줄 보내고 CONF/ERR 줄을 받는다(SET IDLE 은 서보가 움직이는 동안 늦게 온다)"""
+        with self.lock:
+            ser = self.ser
+            if ser is None:
+                raise OSError('아두이노 연결 없음')
+            ser.reset_input_buffer()
+            ser.write((line + '\n').encode())
+            end = time.monotonic() + 3.0
+            while time.monotonic() < end:
+                got = ser.readline().decode('utf-8', 'ignore').strip()
+                if got.startswith('CONF') or got.startswith('ERR'):
+                    return got
+        return ''
+
+    def fire(self, command_id, count, angle=None):
         launched = 0
         try:
             for _ in range(count):
-                if not self.fire_once():
+                if not self.fire_once(angle):
                     self.send(command_id, 'FAILED', 'TIMEOUT', f'{FIRE_TIMEOUT:.0f}초 안에 FIRED 가 오지 않음',
                               launched=launched)
                     return
@@ -185,13 +243,13 @@ class ArduinoLauncher(Node):
             self.busy = None
             self.publish_state()
 
-    def fire_once(self):
+    def fire_once(self, angle=None):
         with self.lock:
             ser = self.ser
             if ser is None:
                 raise OSError('아두이노 연결 없음')
             ser.reset_input_buffer()
-            ser.write(b'FIRE\n')
+            ser.write(b'FIRE\n' if angle is None else f'FIRE {angle}\n'.encode())
             end = time.monotonic() + FIRE_TIMEOUT
             while time.monotonic() < end:
                 line = ser.readline().decode('utf-8', 'ignore').strip()

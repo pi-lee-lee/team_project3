@@ -115,7 +115,7 @@
 | 기구 → 브리지 | `ST <ready 0\|1> <remaining\|-1>` | 상태 |
 
 포트 · 속도 · 줄 형식은 브리지 파라미터로 둔다. 기구 쪽 형식이 다르게 정해지면 **이 파일만** 바꾼다(토픽 계약과 서버는 그대로). 시뮬레이션에는 같은 토픽에 답하는 `mock_launcher.py` 를 둔다.
-실물 Waffle Pi 의 투척 기구는 아두이노(9600, `FIRE` → `FIRED`, 켜지면 `READY`)이고 `ros/robot/src/arduino_launcher.py` 가 위 토픽 계약을 그대로 따른다(실기 런치 기본값 `launcher:=arduino`). 로봇 연결 설정의 `"launcher": "arduino"`는 기구 명령을 기본 토픽으로, 화재 출동 목표를 출동 전용 토픽(`/inspection/mock/response_goal`, 이름은 예전 그대로)으로 보낸다. `"launcher": "mock"`은 모의 출동 목표와 모의 기구 메시지를 `/inspection/mock/` 아래로 보낸다(예전 실기 모의 시험용). 이 설정들은 개별 토픽 설정보다 우선한다. 서버는 기구 설정 없이 기구 명령을 보낼 때 시뮬레이션 연결을 확인한다. 관리자 "투척 보정" 탭의 시험 발사도 같은 계약(명령 번호 `test-…`)으로 간다.
+실물 Waffle Pi 의 투척 기구는 아두이노(9600, `FIRE` / `FIRE 160` → `FIRED`, `SET FIRE|IDLE|HOLD|RETURN 값` · `GET` → `CONF ...`, 켜지면 `READY`)이고 명령의 `params.angle`(0~180)이 있으면 그 각도로 던진다. 각도 · 시간 설정은 `kind: "CONFIG"`, `params.set` 으로 바꾼다(`ros/robot/tools/fire.py` 용). `ros/robot/src/arduino_launcher.py` 가 위 토픽 계약을 그대로 따른다(실기 런치 기본값 `launcher:=arduino`). 로봇 연결 설정의 `"launcher": "arduino"`는 기구 명령을 기본 토픽으로, 화재 출동 목표를 출동 전용 토픽(`/inspection/mock/response_goal`, 이름은 예전 그대로)으로 보낸다. `"launcher": "mock"`은 모의 출동 목표와 모의 기구 메시지를 `/inspection/mock/` 아래로 보낸다(예전 실기 모의 시험용). 이 설정들은 개별 토픽 설정보다 우선한다. 서버는 기구 설정 없이 기구 명령을 보낼 때 시뮬레이션 연결을 확인한다. 관리자 "투척 보정" 탭의 시험 발사도 같은 계약(명령 번호 `test-…`)으로 간다.
 
 ### 2.3 젯봇 전용: 정렬과 실시간 감지
 

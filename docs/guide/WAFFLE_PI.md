@@ -102,7 +102,18 @@ Pi 주소가 **등록 후** 바뀌었다면 **관리자 → 로봇 → waffle-pi
 
 ## 8. 투척 기구(아두이노)와 출동
 
-투척 기구는 아두이노 우노 + 서보다. 서보 신호는 9번 핀, 서보 전원은 따로(8.4V) 넣고 GND 만 아두이노와 묶는다(서보가 로봇 전원을 끌어내리면 USB 장치가 한꺼번에 끊긴다). 아두이노에는 `ros/robot/arduino/fire_launcher_fast/fire_launcher_fast.ino`(켜지면 `READY`, `FIRE` 를 받으면 던지고 `FIRED`, 9600)를 Arduino IDE 로 올린다. 대기 · 투척 각도(지금 0° · 110°)와 투척 각도에서 머무는 시간(0.6초)은 코드 맨 위의 상수다.
+투척 기구는 아두이노 우노 + 서보다. 서보 신호는 9번 핀, 서보 전원은 따로(8.4V) 넣고 GND 만 아두이노와 묶는다(서보가 로봇 전원을 끌어내리면 USB 장치가 한꺼번에 끊긴다). 아두이노에는 `ros/robot/arduino/fire_launcher_fast/fire_launcher_fast.ino`(켜지면 `READY`, `FIRE` 를 받으면 던지고 `FIRED`, 9600)를 Arduino IDE 로 한 번 올린다. 대기 · 투척 각도와 머무는 시간 · 돌아오는 시간은 아두이노 EEPROM 에 저장되며 업로드 없이 Pi 에서 바꾼다(처음 기본값: 대기 0° · 투척 180° · 0.6초 · 1초).
+
+손으로 쏘거나 각도를 바꿀 때는 Pi 에서 `ros/robot/tools/fire.py` 를 쓴다(`~/.local/bin/fire` 로 링크해 두면 `fire` 만 쳐도 된다). 런치가 켜져 있으면 투척 노드를 거치고, 꺼져 있으면 아두이노에 직접 보낸다.
+
+```bash
+fire                     # 기본 각도로 한 발 (fire 3 = 세 발)
+fire --fire 160          # 이번 한 발만 160°
+fire --fire 170 --set    # 기본 투척 각도만 170° 로 바꾸고 쏘지 않음 (--save 는 바꾸고 쏨)
+fire --idle 10 --set     # 대기 각도(서보가 그 자리로 천천히 움직인다)
+fire --hold 600 --return 1000 --set   # 투척 각도에서 머무는 시간 · 돌아오는 시간(ms)
+fire --show              # 지금 기본값
+```
 
 1. Pi 의 `test` 계정이 시리얼 포트를 쓰도록 한 번만 그룹에 넣는다(비밀번호 필요, 다음 로그인부터 적용): `sudo usermod -aG dialout test`
 2. 아두이노를 Pi USB 에 꽂고 평소처럼 2절의 launch 를 실행한다. `arduino_launcher` 가 바퀴 제어판 · 라이다를 뺀 장치를 찾아 연결하고(`LAUNCHER_PORT` 로 지정 가능), 빠지면 다시 찾는다.

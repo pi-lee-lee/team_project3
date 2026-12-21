@@ -41,7 +41,7 @@ public class GatewayApplication {
                 .route("inspection", r -> r.path("/api/points/**", "/api/admin/points/**", "/api/inspections/**",
                         "/api/observations/**", "/api/dashboard/**", "/api/alerts/**", "/api/incidents/**",
                         "/api/settings/**", "/api/admin/rules/**", "/api/admin/checkers", "/api/admin/demo/**").uri(s.inspection()))
-                .route("robot", r -> r.path("/api/robots/**", "/api/admin/robots/**").uri(s.robot()))
+                .route("robot", r -> r.path("/api/robots/**", "/api/admin/robots/**", "/api/admin/launch-test/**").uri(s.robot()))
                 .route("robot-ws", r -> r.path("/ws/robots/**").uri(robotWs))
                 .route("analysis", r -> r.path("/api/admin/analysis/**").uri(s.analysis()))
                 .build();
