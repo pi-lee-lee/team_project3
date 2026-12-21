@@ -424,6 +424,78 @@ public class MissionService {
     }
 
     /**
+     * 거리 맞추기: 투척 위치에서 기다리는(HOLDING) 로봇을 정면으로 deltaM 만큼 곧게 움직인다(+ = 앞으로, 한 번에 최대 0.3m).
+     * Nav2 의 도착 허용 오차(0.12m) 때문에 생긴 거리 차이를 라이다로 재서 맞출 때 쓴다. 오도메트리 거리로 멈추고(최대 8초),
+     * 앞으로 갈 때 정면 장애물이 0.3m 안이면, 뒤로 갈 때 아무 쪽이든 0.18m 안이면 멈춘다. 실제로 움직인 거리를 돌려준다.
+     */
+    public Map<String, Object> advance(long missionId, double deltaM) {
+        var m = repo.mission(missionId).orElse(null);
+        Running run = m == null ? null : runningByRobot.get(m.robotId());
+        if (run == null || run.missionId != missionId || !run.holding) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "투척 위치에서 대기 중인 미션이 아닙니다");
+        }
+        RobotAdapter a = registry.adapter(run.robotId);
+        var start = a.state().pose();
+        if (start == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇 위치(odom)를 알 수 없습니다");
+        }
+        double target = Math.max(-0.3, Math.min(0.3, deltaM));
+        double moved = 0;
+        String stopReason = null;
+        long end = System.currentTimeMillis() + 8000;
+        try {
+            while (System.currentTimeMillis() < end && !run.cancelRequested) {
+                if (target > 0) {
+                    Double front = a.state().frontObstacleM();
+                    if (front == null || front < 0.3) {
+                        stopReason = front == null ? "라이다 정보 없음" : String.format(Locale.ROOT, "정면 장애물 %.2f m", front);
+                        break;
+                    }
+                } else {
+                    Double near = a.nearestObstacleM();
+                    if (near == null || near < 0.18) {
+                        stopReason = near == null ? "라이다 정보 없음" : String.format(Locale.ROOT, "가까운 장애물 %.2f m", near);
+                        break;
+                    }
+                }
+                var p = a.state().pose();
+                double dx = p.x() - start.x();
+                double dy = p.y() - start.y();
+                // 처음 방향으로 나아간 거리(+ = 앞)
+                moved = dx * Math.cos(start.yaw()) + dy * Math.sin(start.yaw());
+                double left = target - moved;
+                if (Math.abs(left) < 0.01) {
+                    break;
+                }
+                a.teleop(Math.signum(left) * Math.max(0.03, Math.min(0.1, Math.abs(left) * 1.0)), 0);
+                Thread.sleep(100);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            try {
+                a.teleop(0, 0);
+            } catch (RuntimeException e) {
+                log.info("미션 {}: 거리 맞추기 정지 명령을 보내지 못했습니다 ({})", missionId, e.getMessage());
+            }
+        }
+        try {
+            Thread.sleep(400);          // 멈춘 뒤 미끄러진 만큼까지 재서 돌려준다
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        var p = a.state().pose();
+        if (p != null) {
+            moved = (p.x() - start.x()) * Math.cos(start.yaw()) + (p.y() - start.y()) * Math.sin(start.yaw());
+        }
+        Map<String, Object> out = new java.util.HashMap<>();
+        out.put("requestedM", target);
+        out.put("movedM", Math.round(moved * 1000) / 1000.0);
+        if (stopReason != null) out.put("stopReason", stopReason);
+        return out;
+    }
+
+    /**
      * 화재 위치 재기: 미션이 없는(순찰을 멈춘) 로봇을 제자리에서 deltaRad 만큼 돌린다(+ = 반시계).
      * 감지 직후 열화상 판을 사진 가운데에 두고 라이다로 거리를 재려고 쓴다. 조종 중(제어권)이면 돌리지 않는다.
      */
@@ -485,9 +557,14 @@ public class MissionService {
                 log.info("{}: 회전 정지 명령을 보내지 못했습니다 ({})", who, e.getMessage());
             }
         }
+        try {
+            Thread.sleep(400);          // 멈춘 뒤 관성으로 더 돈 만큼까지 재서 돌려준다
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        var stopped = a.state().pose();
+        if (stopped != null) turned = yawChange(start, stopped);
         if (stopReason != null) {
-            var stopped = a.state().pose();
-            if (stopped != null) turned = yawChange(start, stopped);
             return Map.of("requestedRad", target, "turnedRad", Math.round(turned * 1000) / 1000.0, "stopReason", stopReason);
         }
         return Map.of("requestedRad", target, "turnedRad", Math.round(turned * 1000) / 1000.0);

@@ -662,7 +662,7 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 
 **투척 위치 후보의 정면:** robot-service `Standoff` 가 대상 둘레 0.4m 안의 지도 벽 칸으로 벽의 방향(주성분)을 구해 그 수직을 정면으로 본다(벽 칸이 모자라면 설 수 있는 방향들의 평균). 순서는 사거리가 정확한 것 → 정면에서 벗어난 각도(10° 단위) → 로봇에 가까운 것.
 
-**도착 후 조준:** 판을 사진 가운데(`launch.aim_tolerance_deg` 안)에 맞춘 뒤, 투척 기구가 카메라 옆에 달린 만큼(atan(`launch.offset_lateral_m` / `launch.range_m`))은 사진을 보지 않고 정해진 각도로 더 돈다(`AIM_OFFSET`). 그만큼 돈 뒤의 사진은 판이 사진 끝에 잘려 가운데를 잘못 잡기 때문이다.
+**도착 후 조준:** ① 판을 사진 가운데(`launch.aim_tolerance_deg` 안)에 맞추고(`AIM_CORRECTED`) ② 판 방향 라이다 거리를 재서 `launch.range_m` + 0.1m 와 3cm 넘게 다르면 앞뒤로 곧게 움직인다(`POST /internal/missions/{id}/advance` `{deltaM}`, 최대 2번, `DISTANCE_CORRECTED` — 주행의 도착 허용 오차 0.12m 때문) ③ 투척 기구가 카메라 옆에 달린 만큼(atan(`launch.offset_lateral_m` / `launch.range_m`)) 정해진 각도로 돈 뒤(`AIM_OFFSET`) ④ 사진으로 확인한다: 판이 사진 끝에 잘렸으면 잘리지 않은 쪽 끝과 ①에서 잰 판 폭으로 가운데를 계산하고, 기구 방향에서 1° 넘게 벗어나면 다시 돈다(최대 2번, `AIM_OFFSET_CORRECTED`). 제자리 회전 · 직진은 멈춘 뒤 0.4초 기다려 관성으로 더 움직인 만큼까지 재서 돌려준다.
 
 **도착 후 판이 안 보일 때:** 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다(`SEARCH_TURNED`). 그래도 못 찾거나 조준 범위 밖이면 승인 요청 사유에 "주의: … 승인하면 지금 방향으로 던짐"을 붙인다(자동 모드는 던지지 않는다).
 

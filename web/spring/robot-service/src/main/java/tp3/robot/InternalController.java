@@ -70,6 +70,12 @@ public class InternalController {
         return missions.aim(id, Math.toRadians(body.path("deltaDeg").asDouble()));
     }
 
+    /** 거리 맞추기: 투척 위치에서 대기 중인 출동 로봇을 정면으로 곧게 움직인다. body: {"deltaM": 0.05} (+ = 앞으로) */
+    @PostMapping("/missions/{id}/advance")
+    public Map<String, Object> advance(@PathVariable long id, @RequestBody JsonNode body) {
+        return missions.advance(id, body.path("deltaM").asDouble());
+    }
+
     /** 화재 위치 재기: 미션이 없는 로봇을 제자리에서 돌린다. body: {"deltaDeg": 9.6} (+ = 왼쪽으로) */
     @PostMapping("/robots/{id}/turn")
     public Map<String, Object> turn(@PathVariable long id, @RequestBody JsonNode body) {

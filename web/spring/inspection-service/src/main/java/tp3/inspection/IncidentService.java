@@ -666,54 +666,102 @@ public class IncidentService {
         res.put("attempt", attempt);
         int aimTries = prev.path("aimTries").asInt(0);
         res.put("aimTries", aimTries);
-        jdbc.sql("UPDATE incident SET recheck = CAST(? AS jsonb), updated_at = now() WHERE incident_id = ?")
-                .params(text(res), id).update();
-        String grade = String.valueOf(res.get("grade"));
-        int max = Math.max(1, settings.integer("launch.search_steps"));
-        // 조준 보정: 열원은 보이는데 정면에서 벗어나 있으면(도착 방향 오차) 제자리에서 그만큼 돌리고 다시 본다. 최대 3번.
-        // 판이 사진 끝에 잘려 보이면(감지 자리가 조금 어긋나 다른 쪽을 보고 섰다) 정상으로 읽혀도 그쪽으로 돌려 다시 본다
-        boolean hot = "EMERGENCY".equals(grade) || "WARNING".equals(grade);
-        if (aimTries < 3 && (hot || Boolean.TRUE.equals(res.get("cut"))) && aim(id, inc, res, aimTries)) {
-            return;          // 다음 틱에 다시 본다
-        }
-        // 판이 사진에 아예 없으면(감지 자리가 틀려 엉뚱한 쪽을 보고 섰다) 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다
-        boolean found = res.get("bbox") != null;
         int searchTries = prev.path("searchTries").asInt(0);
         res.put("searchTries", searchTries);
-        if (!found && attempt >= Math.min(2, max) && searchTries < 2 && search(id, inc, res, searchTries == 0 ? 15 : -30)) {
-            return;
-        }
-        if (!hot && attempt < max) {
-            return;          // 아직 안 보인다 — 다음 틱에 다시 본다
-        }
-        // 판을 사진 가운데에 맞췄으면(aimed) 투척 기구가 카메라 옆에 달린 만큼은 사진을 보지 않고 정해진 각도로 돈다.
-        // 그만큼 돈 뒤의 사진에서는 판이 사진 끝에 걸려 잘리므로(가운데를 잘못 잡는다) 그 사진으로 조준하지 않는다
-        boolean aimed = Boolean.TRUE.equals(res.get("aimed"));
-        if (hot && aimed) {
-            double off = launcherOffsetDeg();
-            if (off != 0) {
-                try {
-                    JsonNode turned = robot.post().uri("/internal/missions/{id}/aim", num(inc.get("task_id")))
-                            .contentType(MediaType.APPLICATION_JSON).body(Map.of("deltaDeg", -off)).retrieve().body(JsonNode.class);
-                    double t = Math.toDegrees(turned == null ? 0 : turned.path("turnedRad").asDouble());
-                    Map<String, Object> d = new LinkedHashMap<>();
-                    d.put("reason", "투척 기구가 카메라 옆에 달린 만큼 더 돎");
-                    d.put("deltaDeg", Math.round(-off * 10) / 10.0);
-                    d.put("turnedDeg", Math.round(t * 10) / 10.0);
-                    if (turned != null && turned.path("stopReason").isTextual()) {
-                        d.put("stopReason", turned.path("stopReason").asText());
-                        aimed = false;
-                    } else if (Math.abs(t + off) > settings.number("launch.aim_tolerance_deg")) {
-                        aimed = false;      // 다 돌지 못했다
-                    }
-                    res.put("launcherOffsetDeg", d.get("turnedDeg"));
-                    event(id, "SYSTEM", "AIM_OFFSET", d, null);
-                } catch (Exception e) {
-                    aimed = false;
-                    event(id, "SYSTEM", "AIM_FAILED", Map.of("reason", "투척 기구 쪽으로 돌지 못함: " + message(e)), null);
-                }
-                res.put("aimed", aimed);
+        int distTries = prev.path("distTries").asInt(0);
+        res.put("distTries", distTries);
+        boolean offsetDone = prev.path("offsetApplied").asBoolean(false);
+        res.put("offsetApplied", offsetDone);
+        int offsetChecks = prev.path("offsetChecks").asInt(0);
+        res.put("offsetChecks", offsetChecks);
+        for (String k : List.of("centeredGrade", "centeredWidth", "lidarM")) {
+            if (prev.has(k) && !res.containsKey(k)) {
+                res.put(k, k.equals("centeredGrade") ? prev.path(k).asText() : prev.path(k).asDouble());
             }
+        }
+        saveRecheck(id, res);
+        String grade = String.valueOf(res.get("grade"));
+        int max = Math.max(1, settings.integer("launch.search_steps"));
+        boolean found = res.get("bbox") != null;
+        boolean aimed;
+        if (!offsetDone) {
+            // 1) 조준 보정: 열원은 보이는데 사진 가운데에서 벗어나 있으면(도착 방향 오차) 제자리에서 그만큼 돌리고 다시 본다. 최대 3번.
+            //    판이 사진 끝에 잘려 보이면(감지 자리가 조금 어긋나 다른 쪽을 보고 섰다) 정상으로 읽혀도 그쪽으로 돌려 다시 본다
+            boolean hot = "EMERGENCY".equals(grade) || "WARNING".equals(grade);
+            if (aimTries < 3 && (hot || Boolean.TRUE.equals(res.get("cut"))) && aim(id, inc, res, aimTries)) {
+                return;          // 다음 틱에 다시 본다
+            }
+            // 2) 판이 사진에 아예 없으면(감지 자리가 틀려 엉뚱한 쪽을 보고 섰다) 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다
+            if (!found && attempt >= Math.min(2, max) && searchTries < 2 && search(id, inc, res, searchTries == 0 ? 15 : -30)) {
+                return;
+            }
+            if (!hot && attempt < max) {
+                return;          // 아직 안 보인다 — 다음 틱에 다시 본다
+            }
+            aimed = Boolean.TRUE.equals(res.get("aimed"));
+            if (hot && aimed) {
+                // 3) 거리 맞추기: 주행의 도착 허용 오차(0.12m)만큼 어긋나 섰을 수 있다. 판 방향 라이다 거리를 재서
+                //    (사거리 + 열원 자리를 벽에서 당긴 0.1m)와 3cm 넘게 다르면 앞뒤로 곧게 움직이고 다시 본다. 최대 2번
+                Double lidar = lidarAt(robotId, ((Number) res.get("bearingDeg")).doubleValue());
+                if (lidar != null) {
+                    res.put("lidarM", Math.round(lidar * 1000) / 1000.0);
+                    double want = settings.number("launch.range_m") + FIRE_POINT_BACK_M;
+                    if (Math.abs(lidar - want) > 0.03 && distTries < 2) {
+                        if (advance(id, inc, res, lidar - want, lidar, want)) {
+                            return;
+                        }
+                    }
+                }
+                // 4) 판을 가운데에 둔 채로 투척 기구가 카메라 옆에 달린 만큼 정해진 각도로 돈다. 다음 틱에 사진으로 확인한다
+                double off = launcherOffsetDeg();
+                if (off != 0) {
+                    JsonNode bb = (JsonNode) res.get("bbox");
+                    res.put("centeredGrade", grade);
+                    res.put("centeredWidth", bb.get(2).asDouble() - bb.get(0).asDouble());
+                    JsonNode turned = turnMission(id, inc, -off, "AIM_OFFSET", "투척 기구가 카메라 옆에 달린 만큼 더 돎");
+                    if (turned != null) {
+                        res.put("offsetApplied", true);
+                        res.put("attempt", 0);
+                        saveRecheck(id, res);
+                        return;
+                    }
+                    aimed = false;
+                }
+            }
+        } else {
+            // 5) 투척 기구 쪽으로 돈 뒤 확인: 판이 카메라 기준 (보정 각도)만큼 왼쪽에 보여야 한다. 판이 사진 끝에 잘려 있으면
+            //    잘리지 않은 쪽 끝과 가운데 맞출 때 잰 판 폭으로 가운데를 계산한다. 1° 넘게 틀리면 그만큼 다시 돈다(최대 2번)
+            grade = String.valueOf(res.getOrDefault("centeredGrade", grade));
+            res.put("photoGrade", res.get("grade"));
+            res.put("grade", grade);
+            found = true;
+            aimed = true;
+            JsonNode bb = res.get("bbox") instanceof JsonNode n ? n : null;
+            if (bb != null) {
+                double x0 = bb.get(0).asDouble();
+                double x1 = bb.get(2).asDouble();
+                double w = ((Number) res.getOrDefault("centeredWidth", x1 - x0)).doubleValue();
+                double cx = x0 < 0.02 && x1 < 0.98 ? x1 - w / 2 : x1 > 0.98 && x0 > 0.02 ? x0 + w / 2 : (x0 + x1) / 2;
+                double off = launcherOffsetDeg();
+                double err = (0.5 - cx) * settings.number("camera.hfov_deg") - off;      // + = 판이 기구 방향보다 왼쪽
+                res.put("launcherBearingDeg", Math.round(err * 10) / 10.0);
+                res.put("bearingDeg", Math.round(err * 10) / 10.0);
+                if (Math.abs(err) > 1.0 && offsetChecks < 2) {
+                    if (turnMission(id, inc, err, "AIM_OFFSET_CORRECTED", "투척 기구 방향 확인: 판이 " + Math.round(err * 10) / 10.0 + "° 벗어나 다시 돎") != null) {
+                        res.put("offsetChecks", offsetChecks + 1);
+                        saveRecheck(id, res);
+                        return;
+                    }
+                }
+                aimed = Math.abs(err) <= settings.number("launch.aim_tolerance_deg");
+            } else {
+                res.put("note", "투척 기구 쪽으로 돈 뒤 판이 사진 밖 — 사진으로 확인하지 못함(정해진 각도만큼 돈 그대로)");
+            }
+            res.put("aimed", aimed);
+        }
+        Double lidarNow = lidarAt(robotId, 0);
+        if (lidarNow != null) {
+            res.put("lidarAheadM", Math.round(lidarNow * 1000) / 1000.0);    // 쏘는 방향(로봇 정면)의 거리: 기록용
         }
         event(id, "SYSTEM", "RECHECKED", res, null);
         if ("NORMAL".equals(grade)) {
@@ -791,6 +839,67 @@ public class IncidentService {
             }
             case "NORMAL" -> close(id, "DISMISSED", "SYSTEM", "열원 확인: 가 보니 정상 — 기록만 남김");
             default -> close(id, "DISMISSED", "SYSTEM", "열원 확인: 사진에서 열화상 판을 찾지 못함 — 기록만 남김");
+        }
+    }
+
+    private static final double FIRE_POINT_BACK_M = 0.1;   // 열원 자리를 벽에서 로봇 쪽으로 당긴 거리(robot-service Standoff.RAY_BACK)
+
+    private void saveRecheck(long id, Map<String, Object> res) {
+        jdbc.sql("UPDATE incident SET recheck = CAST(? AS jsonb), updated_at = now() WHERE incident_id = ?").params(text(res), id).update();
+    }
+
+    /** 로봇 정면 기준 angleDeg 방향(+ = 왼쪽)의 라이다 거리. 모르면 null. */
+    private Double lidarAt(long robotId, double angleDeg) {
+        try {
+            JsonNode rg = robot.get().uri("/internal/robots/{id}/range?angleDeg={a}", robotId, angleDeg).retrieve().body(JsonNode.class);
+            return rg != null && rg.path("rangeM").isNumber() ? rg.path("rangeM").asDouble() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 출동 미션을 제자리에서 deltaDeg 만큼 돌리고 사건 기록(type)을 남긴다. 실패하면 null. */
+    private JsonNode turnMission(long id, Map<String, Object> inc, double deltaDeg, String type, String reason) {
+        try {
+            JsonNode turned = robot.post().uri("/internal/missions/{id}/aim", num(inc.get("task_id")))
+                    .contentType(MediaType.APPLICATION_JSON).body(Map.of("deltaDeg", deltaDeg)).retrieve().body(JsonNode.class);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("reason", reason);
+            d.put("deltaDeg", Math.round(deltaDeg * 10) / 10.0);
+            d.put("turnedDeg", Math.round(Math.toDegrees(turned == null ? 0 : turned.path("turnedRad").asDouble()) * 10) / 10.0);
+            if (turned != null && turned.path("stopReason").isTextual()) {
+                d.put("stopReason", turned.path("stopReason").asText());
+            }
+            event(id, "SYSTEM", type, d, null);
+            return turned == null ? om.createObjectNode() : turned;
+        } catch (Exception e) {
+            event(id, "SYSTEM", "AIM_FAILED", Map.of("reason", reason + " 실패: " + message(e)), null);
+            return null;
+        }
+    }
+
+    /** 거리 맞추기: 출동 미션을 정면으로 deltaM 만큼 곧게 움직인다. 움직였으면 true(다음 틱에 다시 본다). */
+    private boolean advance(long id, Map<String, Object> inc, Map<String, Object> res, double deltaM, double lidar, double want) {
+        int tries = ((Number) res.get("distTries")).intValue();
+        res.put("distTries", tries + 1);
+        try {
+            JsonNode moved = robot.post().uri("/internal/missions/{id}/advance", num(inc.get("task_id")))
+                    .contentType(MediaType.APPLICATION_JSON).body(Map.of("deltaM", deltaM)).retrieve().body(JsonNode.class);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("lidarM", Math.round(lidar * 1000) / 1000.0);
+            d.put("wantM", Math.round(want * 1000) / 1000.0);
+            d.put("deltaM", Math.round(deltaM * 1000) / 1000.0);
+            d.put("movedM", moved == null ? 0 : moved.path("movedM").asDouble());
+            if (moved != null && moved.path("stopReason").isTextual()) {
+                d.put("stopReason", moved.path("stopReason").asText());
+            }
+            event(id, "SYSTEM", "DISTANCE_CORRECTED", d, null);
+            saveRecheck(id, res);
+            return true;
+        } catch (Exception e) {
+            event(id, "SYSTEM", "DISTANCE_FAILED", Map.of("reason", message(e)), null);
+            saveRecheck(id, res);
+            return false;
         }
     }
 
