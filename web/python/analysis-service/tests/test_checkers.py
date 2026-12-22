@@ -321,6 +321,7 @@ def rainbow_rgb(t_c, lo=15.0, hi=300.0):
 def draw_thermal_rainbow(hot_fraction, x=160, y=120, w=300, h=225, wall=(205, 205, 200)):
     """무지개 열화상 인쇄물: 방 온도(22°C) 바탕 위 가운데 아래에 뜨거운 부분(120°C 고리 · 250°C 심부),
     판 오른쪽 검은 띠 위에 온도 막대(위 = 300°C). 막대의 뜨거운 색은 판이 아니므로 세면 안 된다."""
+    from checkers.thermal import celsius
     img, d = canvas(wall)
     d.rectangle([x, y, x + w, y + h], fill=rainbow_rgb(22))
     d.rectangle([x, y + h * 0.7, x + w, y + h], fill=rainbow_rgb(19))          # 바닥(조금 차가움)
@@ -332,7 +333,7 @@ def draw_thermal_rainbow(hot_fraction, x=160, y=120, w=300, h=225, wall=(205, 20
     bx = x + w + 4                                                            # 판 옆 검은 띠 + 온도 막대
     d.rectangle([bx, y, bx + 26, y + h], fill=(0, 0, 0))
     for k in range(int(h) - 20):
-        t = 300 - (300 - 15) * k / (h - 21)
+        t = float(celsius(1 - k / (h - 21), 15, 300, 'log'))                  # 시연 사진처럼 색이 고르게 나뉜 막대
         d.line([bx + 8, y + 10 + k, bx + 18, y + 10 + k], fill=rainbow_rgb(t))
     return img
 
@@ -360,6 +361,69 @@ def test_thermal_rainbow():
     from checkers.thermal import celsius, relative
     assert abs(float(celsius(relative(80, 15, 300, 'log'), 15, 300, 'log')) - 80) < 0.01
     print('thermal rainbow °C 변환: ok')
+
+
+def test_thermal_structure():
+    """열화상 사진의 구조(모양 · 온도 막대)가 있는 것만 판으로 본다. 시연에 쓰는 사진 3장 그대로 크기를 바꿔 붙여 시험한다."""
+    import pathlib
+    from PIL import Image
+    rule = {'ruleId': 6, 'kind': 'THERMAL',
+            'params': {'palette': 'rainbow', 'tempMin': 15, 'tempMax': 300, 'tempScale': 'log', 'hotC': 80},
+            'grading': {'type': 'ranges', 'ranges': [{'max': 0.002, 'grade': 'NORMAL'},
+                                                     {'min': 0.002, 'max': 0.03, 'grade': 'WARNING'}], 'default': 'EMERGENCY'}}
+    folder = next((p / 'ros/sim/src/models/photo_panels/materials/textures' for p in pathlib.Path(__file__).resolve().parents
+                   if (p / 'ros/sim/src/models').is_dir()), None)
+    if folder is None:                                                         # 컨테이너 안에서는 이 폴더가 안 보인다
+        print('thermal 구조(시연 사진): 사진 폴더가 없어 건너뜀')
+    else:
+        for g in ('normal', 'warning', 'emergency'):
+            photo = Image.open(folder / f'thermal_{g}.png').convert('RGB')
+            for w in (400, 250, 160, 110, 80):                                 # 가까이 → 멀리
+                img, _ = canvas((205, 205, 200))
+                img.paste(photo.resize((w, w * 3 // 4), Image.LANCZOS), (120, 90))
+                out = run_rule(frame(img), rule)
+                assert out['grade'] == g.upper(), (g, w, out)
+            for deg in (-8, 8):                                                # 비스듬히 걸린 판
+                img, _ = canvas((205, 205, 200))
+                img.paste(photo.resize((220, 165), Image.LANCZOS).rotate(deg, Image.BICUBIC, True, fillcolor=(205, 205, 200)), (150, 120))
+                out = run_rule(frame(img), rule)
+                assert out['grade'] == g.upper(), (g, deg, out)
+            print(f'thermal 시연 사진 {g}: 가로 400 ~ 80px · 기울기 ±8° 모두 {g.upper()}')
+        # 오른쪽이 사진 밖으로 잘려 막대가 안 보이면 판 자리만 알리고 화재로 판단하지 않는다
+        img, _ = canvas((205, 205, 200))
+        img.paste(Image.open(folder / 'thermal_emergency.png').convert('RGB').resize((320, 240)), (W - 200, 90))
+        out = run_rule(frame(img), rule)
+        assert out['grade'] == 'UNKNOWN' and out['value'] is None and 'bbox' in out['located'], out
+        # 더 큰 파란 물건(캐비닛)이 옆에 있어도 판을 고른다
+        img, d = canvas((205, 205, 200))
+        d.rectangle([330, 40, 620, 400], fill=(40, 80, 160))
+        img.paste(Image.open(folder / 'thermal_emergency.png').convert('RGB').resize((200, 150)), (60, 90))
+        out = run_rule(frame(img), rule)
+        assert out['grade'] == 'EMERGENCY' and out['located']['bbox'][2] < 0.45, out
+        # 정상 사진에 빛이 비쳐 하얗게 보여도 화재로 보지 않는다. 화재 사진은 같은 반사가 있어도 화재다
+        for g, want in (('normal', 'UNKNOWN'), ('emergency', 'EMERGENCY')):
+            img, d = canvas((205, 205, 200))
+            img.paste(Image.open(folder / f'thermal_{g}.png').convert('RGB').resize((320, 240)), (100, 90))
+            d.ellipse([130, 110, 200, 180], fill=(250, 250, 250))
+            out = run_rule(frame(img), rule)
+            assert out['grade'] == want, (g, out)
+        print('thermal 빛 반사: 정상 사진은 판단하지 않음 · 화재 사진은 그대로 화재 ok')
+    # 파란 전선 고리 · 화면에 비친 조명 · 파란 상자는 판이 아니다
+    wires, d = canvas((60, 60, 60))
+    for k in range(3):
+        d.arc([200 + 12 * k, 150, 330 + 12 * k, 330], 0, 180, fill=(40, 90, 200), width=6)
+        d.line([200 + 12 * k, 120, 200 + 12 * k, 240], fill=(40, 90, 200), width=6)
+    d.rectangle([240, 200, 300, 240], fill=(180, 180, 180))
+    glare, d = canvas((20, 20, 25))
+    d.rectangle([100, 100, 420, 150], fill=(70, 110, 230))
+    d.rectangle([180, 110, 260, 135], fill=(230, 230, 240))
+    box, d = canvas((205, 205, 200))
+    d.rectangle([200, 120, 420, 300], fill=(30, 80, 200))
+    d.rectangle([280, 180, 330, 230], fill=(235, 235, 235))
+    for name, img in (('전선', wires), ('화면 반사', glare), ('파란 상자', box)):
+        out = run_rule(frame(img), rule)
+        assert out['grade'] == 'UNKNOWN' and 'located' not in out, (name, out)
+    print('thermal 구조(전선 · 화면 반사 · 파란 상자 거르기 · 잘린 판): ok')
 
 
 def test_object():
@@ -458,6 +522,6 @@ def test_engine():
 
 
 if __name__ == '__main__':
-    for t in (test_grade, test_gauge, test_gauge_dial, test_gauge_zone, test_lamp, test_thermal, test_thermal_rainbow, test_object, test_object_model_filter, test_engine):
+    for t in (test_grade, test_gauge, test_gauge_dial, test_gauge_zone, test_lamp, test_thermal, test_thermal_rainbow, test_thermal_structure, test_object, test_object_model_filter, test_engine):
         t()
     print('ALL OK')
