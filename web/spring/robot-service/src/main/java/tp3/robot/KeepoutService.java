@@ -37,6 +37,86 @@ public class KeepoutService {
     private final RobotRepository repo;
     private final ObjectMapper om = new ObjectMapper();
 
+    // ------------------------------------------------------------- 다른 로봇을 금지구역으로
+    // 같은 지도의 다른 로봇 중 config "keepoutForOthers": true 인 로봇(라이다 높이보다 낮은 JetBot Nano)은 지도 위치에
+    // 정사각형 금지구역(반변 PEER_HALF)으로, 그 로봇이 카메라로 찍은 임시 장애물(지도 보기의 scan 점)은 작은 칸으로 넣어
+    // 보낸다. 로봇 쪽 코드는 그대로다. 0.5초마다 보고 바뀌었을 때만 다시 보낸다.
+    // 같은 로봇에 다른 서버도 금지구역을 보내고 있으면 서로 덮어쓰므로, 이 서버에만 연결했을 때 쓴다.
+    static final double PEER_HALF = 0.125 + 0.08;
+    static final double MARK_HALF = 0.04;
+    static final int MAX_MARKS = 80;
+    private final Map<Long, List<double[]>> peerSent = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Long, Long> peerSentAt = new java.util.concurrent.ConcurrentHashMap<>();
+    // 다른 서버(팀 서버)가 같은 로봇에 5초마다 자기 목록을 보내 덮어쓰므로, 다른 로봇 구역이 있으면 1초마다 다시 보낸다
+    static final long PEER_REPUSH_MS = 300;   // 팀 서버(192.168.0.197)가 5초마다 빈 목록으로 덮어쓴다: 빈 틈을 0.3초 안으로(2026-12-22)
+    static final double PEER_MOVE = 0.05;   // 이만큼 넘게 움직였을 때만 다시 보낸다(위치 떨림으로 계속 보내지 않게)
+
+    private boolean keepoutForOthers(RobotRepository.Robot r) {
+        try {
+            return om.readTree(r.config()).path("keepoutForOthers").asBoolean(false);
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
+
+    /** robotId 에게 보낼 다른 로봇 구역 [x1, y1, x2, y2] */
+    List<double[]> peerZones(long robotId, String map) {
+        List<double[]> out = new java.util.ArrayList<>();
+        RobotAdapter self = registry.adapterOrNull(robotId);
+        RobotAdapter.Pose me = null;
+        try {
+            me = self == null ? null : self.mapView().pose();
+        } catch (RuntimeException ignored) {
+            // 위치 없음
+        }
+        for (RobotRepository.Robot r : repo.robots()) {
+            if (r.robotId() == robotId || !r.enabled() || !keepoutForOthers(r)) continue;
+            var bound = registry.mappedAdapterOrNull(r.robotId());
+            if (bound == null || bound.adapter() == null || !map.equals(bound.map())) continue;
+            RobotAdapter.MapView v;
+            try {
+                v = bound.adapter().mapView();
+            } catch (RuntimeException e) {
+                continue;
+            }
+            if (v.pose() == null) continue;
+            double x = v.pose().x(), y = v.pose().y();
+            // 내 몸체와 겹치는 구역은 넣지 않는다(그 자리에서 계획이 거부돼 갇힌다)
+            if (me == null || Math.hypot(x - me.x(), y - me.y()) > PEER_HALF + ROBOT_CLEAR) {
+                out.add(new double[]{x - PEER_HALF, y - PEER_HALF, x + PEER_HALF, y + PEER_HALF});
+            }
+            int n = 0;
+            for (double[] q : v.scan() == null ? List.<double[]>of() : v.scan()) {
+                if (n++ >= MAX_MARKS) break;
+                if (me != null && Math.hypot(q[0] - me.x(), q[1] - me.y()) <= ROBOT_CLEAR) continue;
+                out.add(new double[]{q[0] - MARK_HALF, q[1] - MARK_HALF, q[0] + MARK_HALF, q[1] + MARK_HALF});
+            }
+        }
+        return out;
+    }
+
+    private static boolean changed(List<double[]> last, List<double[]> now) {
+        if (last == null || last.size() != now.size()) return true;
+        for (int i = 0; i < now.size(); i++) {
+            if (Math.hypot(now.get(i)[0] - last.get(i)[0], now.get(i)[1] - last.get(i)[1]) > PEER_MOVE) return true;
+        }
+        return false;
+    }
+
+    @Scheduled(fixedDelay = 150)
+    void pushPeers() {
+        for (RobotRepository.Robot r : repo.robots()) {
+            if (!r.enabled()) continue;
+            var bound = registry.mappedAdapterOrNull(r.robotId());
+            if (bound == null || bound.adapter() == null || bound.map() == null || bound.map().isBlank()) continue;
+            List<double[]> now = peerZones(r.robotId(), bound.map());
+            long age = System.currentTimeMillis() - peerSentAt.getOrDefault(r.robotId(), 0L);
+            if (changed(peerSent.get(r.robotId()), now) || (!now.isEmpty() && age >= PEER_REPUSH_MS)) {
+                push(r.robotId());
+            }
+        }
+    }
+
     public KeepoutService(JdbcClient jdbc, RobotRegistry registry, RobotRepository repo) {
         this.jdbc = jdbc;
         this.registry = registry;
@@ -107,6 +187,18 @@ public class KeepoutService {
             o.put("x2", ((Number) z.get("xMax")).doubleValue());
             o.put("y2", ((Number) z.get("yMax")).doubleValue());
         }
+        List<double[]> peers = peerZones(robotId, bound.map());
+        long pid = -1;
+        for (double[] z : peers) {
+            ObjectNode o = zones.addObject();
+            o.put("id", pid--);                 // 음수 = 다른 로봇(저장하지 않는 구역)
+            o.put("x1", Math.round(z[0] * 1000) / 1000.0);
+            o.put("y1", Math.round(z[1] * 1000) / 1000.0);
+            o.put("x2", Math.round(z[2] * 1000) / 1000.0);
+            o.put("y2", Math.round(z[3] * 1000) / 1000.0);
+        }
+        peerSent.put(robotId, peers);
+        peerSentAt.put(robotId, System.currentTimeMillis());
         try {
             a.keepout(msg.toString());
         } catch (Exception e) {

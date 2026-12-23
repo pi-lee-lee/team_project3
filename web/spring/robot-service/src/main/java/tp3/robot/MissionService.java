@@ -9,6 +9,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import tp3.robot.adapter.RobotAdapter;
@@ -73,6 +74,16 @@ public class MissionService {
     private final Map<Long, Running> runningByRobot = new ConcurrentHashMap<>();
     /** 관제 화면 지도 모드에서 사용자가 찍은 목적지(점검 작업과 별개). 로봇별 최근 상태. */
     private final Map<Long, Map<String, Object>> manualGoals = new ConcurrentHashMap<>();
+
+    // ------------------------------------------------------------- 같은 지도의 경로 예약
+    // 목표를 보낼 때 (현재 위치 → 목적지) 직선을 예약한다. 새 목표의 직선이 같은 지도에 있는 다른 로봇의 예약 직선이나
+    // 그 로봇이 지금 따라가는 계획 경로(/plan)와 RESERVE_GAP_M 안으로 겹치면 나중 목표를 보류(HELD)하고, 겹침이 풀리거나
+    // HOLD_MAX_MS 가 지나면 보낸다(그때부터는 로봇끼리 서로 몸체 · 경로를 보고 비킨다).
+    record Reservation(String map, double fx, double fy, double tx, double ty) {}
+
+    private final Map<Long, Reservation> reservations = new ConcurrentHashMap<>();
+    static final double RESERVE_GAP_M = 0.6;
+    static final long HOLD_MAX_MS = 60_000;
     private final ExecutorService pool = Executors.newCachedThreadPool();
 
     public MissionService(RobotRepository repo, RobotRegistry registry, ControlService control) {
@@ -621,8 +632,31 @@ public class MissionService {
         CompletableFuture<RobotAdapter.GoalStatus> done = new CompletableFuture<>();
         run.waits.put(goalId, done);
         run.currentGoal = goalId;
+        long held = System.currentTimeMillis();
+        boolean yielding = yields(run.robotId);
+        while (!run.cancelRequested) {
+            long waited = System.currentTimeMillis() - held;
+            // 목적지에 다른 로봇이 서 있으면(어느 로봇이든) 비킬 때까지 최대 3분 기다린다
+            // 양보하는 로봇(Nano)은 기다리지 않고 출발한다: 서로의 지점을 바꾸는 경우 둘 다 기다리면 3분간 막힌다.
+            // Nano 는 가는 길에 상대 로봇을 보고 서서 기다린다(양보 주행).
+            String who = !yielding && waited < OCCUPIED_MAX_MS ? goalOccupied(run.robotId, wp.x(), wp.y()) : null;
+            String why = "goal";
+            if (who == null && yielding && waited < HOLD_MAX_MS) {
+                RobotAdapter.Pose p = a.mapView().pose();
+                who = p == null ? null : routeConflict(run.robotId, p.x(), p.y(), wp.x(), wp.y());
+                why = "route";
+            }
+            if (who == null) {
+                break;
+            }
+            if (waited % 10_000 < 1000) {
+                log.info("mission {}: holding goal {} ({} {})", run.missionId, goalId, who, why);
+            }
+            Thread.sleep(1000);
+        }
         long start = System.currentTimeMillis();
         try {
+            reserve(run.robotId, wp.x(), wp.y());
             a.sendGoal(goalId, wp.x(), wp.y(), wp.yaw(), wp.exitZone());
             // 목표 메시지가 유실될 수 있으므로 ACTIVE 응답이 올 때까지 같은 목표를 다시 보낸다.
             // 로봇 측은 같은 goalId 를 새 목표로 취급하지 않는다.
@@ -642,6 +676,7 @@ public class MissionService {
         } finally {
             run.waits.remove(goalId);
             run.currentGoal = null;
+            reservations.remove(run.robotId);
         }
     }
 
@@ -664,8 +699,18 @@ public class MissionService {
         Map<String, Object> g = new ConcurrentHashMap<>(Map.of("goalId", goalId, "x", x, "y", y, "yaw", yaw,
                 "state", "SENT", "reason", ""));
         manualGoals.put(robotId, g);
+        RobotAdapter.Pose from = adapter.mapView().pose();
+        String who = yields(robotId) ? routeConflict(robotId, from.x(), from.y(), x, y) : null;
+        if (who != null) {                  // 다른 로봇 경로와 겹침: 보류했다가 releaseHeld 가 보낸다
+            g.put("state", "HELD");
+            g.put("heldSince", System.currentTimeMillis());
+            g.put("reason", who + " 경로와 겹쳐 대기 중");
+            control.touch(robotId, userId);
+            return g;
+        }
         try {
             adapter.sendGoal(goalId, x, y, yaw);
+            reserve(robotId, x, y);
         } catch (RuntimeException e) {
             g.put("state", "ABORTED");
             g.put("reason", "로봇으로 목표를 전송하지 못했습니다");
@@ -673,6 +718,156 @@ public class MissionService {
         }
         control.touch(robotId, userId);
         return g;
+    }
+
+    private String mapOf(long robotId) {
+        var b = registry.mappedAdapterOrNull(robotId);
+        return b == null ? null : b.map();
+    }
+
+    /** 점 p 와 선분 ab 의 거리 */
+    static double pointSeg(double px, double py, double ax, double ay, double bx, double by) {
+        double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+        double t = l2 == 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+        return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    }
+
+    /** 두 선분의 거리(교차하면 0) */
+    static double segSeg(double ax, double ay, double bx, double by, double cx, double cy, double dx, double dy) {
+        double d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+        double d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx), d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+        if (d1 * d2 < 0 && d3 * d4 < 0) {
+            return 0;
+        }
+        return Math.min(Math.min(pointSeg(ax, ay, cx, cy, dx, dy), pointSeg(bx, by, cx, cy, dx, dy)),
+                Math.min(pointSeg(cx, cy, ax, ay, bx, by), pointSeg(dx, dy, ax, ay, bx, by)));
+    }
+
+    /** 새 직선(f → t)이 같은 지도 다른 로봇의 예약 · 계획 경로와 겹치면 그 로봇 이름, 아니면 null */
+    /** 목적지에 서 있는 같은 지도의 다른 로봇 이름(없으면 null). 그 자리로 보내면 "경로 없음"으로 바로 실패한다. */
+    static final double OCCUPIED_M = 0.5;
+    static final long OCCUPIED_MAX_MS = 180_000;
+
+    String goalOccupied(long robotId, double tx, double ty) {
+        String map = mapOf(robotId);
+        if (map == null || map.isBlank()) {
+            return null;
+        }
+        for (RobotRepository.Robot r : repo.robots()) {
+            if (r.robotId() == robotId || !r.enabled() || !map.equals(mapOf(r.robotId()))) {
+                continue;
+            }
+            RobotAdapter other = registry.adapterOrNull(r.robotId());
+            try {
+                RobotAdapter.Pose p = other == null ? null : other.mapView().pose();
+                if (p != null && Math.hypot(p.x() - tx, p.y() - ty) < OCCUPIED_M) {
+                    return r.name();
+                }
+            } catch (RuntimeException ignored) {
+                // 연결되지 않은 로봇
+            }
+        }
+        return null;
+    }
+
+    String routeConflict(long robotId, double fx, double fy, double tx, double ty) {
+        String map = mapOf(robotId);
+        if (map == null || map.isBlank()) {
+            return null;
+        }
+        for (RobotRepository.Robot r : repo.robots()) {
+            if (r.robotId() == robotId || !r.enabled() || !map.equals(mapOf(r.robotId()))) {
+                continue;
+            }
+            Reservation res = reservations.get(r.robotId());
+            if (res != null && map.equals(res.map())
+                    && segSeg(fx, fy, tx, ty, res.fx(), res.fy(), res.tx(), res.ty()) < RESERVE_GAP_M) {
+                return r.name();
+            }
+            RobotAdapter other = registry.adapterOrNull(r.robotId());
+            if (other == null) {
+                continue;
+            }
+            try {
+                List<double[]> path = other.mapView().path();
+                for (int i = 1; path != null && i < path.size(); i++) {
+                    double[] a = path.get(i - 1), b = path.get(i);
+                    if (segSeg(fx, fy, tx, ty, a[0], a[1], b[0], b[1]) < RESERVE_GAP_M) {
+                        return r.name();
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // 연결되지 않은 로봇
+            }
+        }
+        return null;
+    }
+
+    /** 양보하는 로봇: config "keepoutForOthers" 가 켜진 로봇(JetBot Nano). 이 로봇의 목표만 보류한다 —
+     *  다른 로봇(터틀봇)은 예약과 상관없이 바로 출발해 동시 점검이 멈추지 않는다. */
+    boolean yields(long robotId) {
+        return repo.robot(robotId).map(r -> {
+            try {
+                return om.readTree(r.config()).path("keepoutForOthers").asBoolean(false);
+            } catch (java.io.IOException e) {
+                return false;
+            }
+        }).orElse(false);
+    }
+
+    private void reserve(long robotId, double tx, double ty) {
+        String map = mapOf(robotId);
+        RobotAdapter.Pose p = null;
+        try {
+            p = registry.adapter(robotId).mapView().pose();
+        } catch (RuntimeException ignored) {
+            // 위치 없음
+        }
+        if (map != null) {
+            reservations.put(robotId, new Reservation(map, p == null ? tx : p.x(), p == null ? ty : p.y(), tx, ty));
+        }
+    }
+
+    public Map<String, Object> reservationsView() {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        reservations.forEach((id, r) -> out.put(String.valueOf(id), r));
+        return out;
+    }
+
+    /** 보류한 지도 이동 목표: 겹침이 풀렸거나 오래 기다렸으면 보낸다 */
+    @Scheduled(fixedDelay = 1000)
+    void releaseHeld() {
+        for (var e : manualGoals.entrySet()) {
+            long robotId = e.getKey();
+            Map<String, Object> g = e.getValue();
+            if (!"HELD".equals(g.get("state"))) {
+                continue;
+            }
+            double x = (Double) g.get("x"), y = (Double) g.get("y"), yaw = (Double) g.get("yaw");
+            long since = (Long) g.get("heldSince");
+            RobotAdapter adapter;
+            RobotAdapter.Pose p;
+            try {
+                adapter = registry.adapter(robotId);
+                p = adapter.mapView().pose();
+            } catch (RuntimeException ex) {
+                continue;
+            }
+            String who = p == null ? null : routeConflict(robotId, p.x(), p.y(), x, y);
+            if (who != null && System.currentTimeMillis() - since < HOLD_MAX_MS) {
+                g.put("reason", who + " 경로와 겹쳐 대기 중 (" + (System.currentTimeMillis() - since) / 1000 + "초)");
+                continue;
+            }
+            try {
+                adapter.sendGoal(String.valueOf(g.get("goalId")), x, y, yaw);
+                reserve(robotId, x, y);
+                g.put("state", "SENT");
+                g.put("reason", who == null ? "" : "대기 시간 초과로 전송(로봇끼리 비킴)");
+            } catch (RuntimeException ex) {
+                g.put("state", "ABORTED");
+                g.put("reason", "로봇으로 목표를 전송하지 못했습니다");
+            }
+        }
     }
 
     // ------------------------------------------------------------- 지도에서 찍은 초기 위치 (제어권 필요)
@@ -702,7 +897,12 @@ public class MissionService {
 
     public void cancelManual(long robotId) {
         Map<String, Object> g = manualGoals.get(robotId);
+        if (g != null && "HELD".equals(g.get("state"))) {
+            g.put("state", "CANCELED");
+            return;
+        }
         if (g != null && Set.of("SENT", "ACTIVE").contains(String.valueOf(g.get("state")))) {
+            reservations.remove(robotId);
             try {
                 registry.adapter(robotId).cancelGoal(String.valueOf(g.get("goalId")));
             } catch (Exception ignored) {
@@ -720,6 +920,9 @@ public class MissionService {
         if (s.goalId() != null && s.goalId().startsWith("manual-")) {
             Map<String, Object> g = manualGoals.get(robotId);
             if (g != null && s.goalId().equals(g.get("goalId"))) {
+                if (!Set.of("SENT", "ACTIVE").contains(s.state())) {
+                    reservations.remove(robotId);
+                }
                 g.put("state", s.state());
                 g.put("reason", s.reason() == null ? "" : s.reason());
                 g.put("code", s.code() == null ? "" : s.code());

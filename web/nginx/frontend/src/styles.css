@@ -218,7 +218,7 @@ main { padding: 20px 32px 90px; width: 100%; min-width: 0; }
 .map-empty { min-height: 300px; }
 .map-legend { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; color: var(--label2); }
 .lg { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -2px; border-radius: 3px; }
-.lg.robot { background: #007aff; } .lg.path { background: none; height: 0; border-top: 3px dotted #007aff; vertical-align: 4px; } .lg.robot { border-radius: 2px; }
+.lg.robot { background: #007aff; } .lg.path { background: none; height: 0; border-top: 3px dotted #007aff; vertical-align: 4px; } .lg.path.other { border-top-color: #af52de; } .lg.robot { border-radius: 2px; }
 .lg.scan { background: #ff3b30; height: 3px; vertical-align: 3px; } .lg.point { border: 2px solid #30b0c7; border-radius: 6px; }
 .lg.goal { border: 2px solid #af52de; border-radius: 6px; }
 .lg.control { background: #ff9500; height: 3px; vertical-align: 3px; }

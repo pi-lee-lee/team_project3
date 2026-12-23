@@ -102,6 +102,7 @@ ESCAPE_TIMEOUT = 10.0
 ESCAPE_NEAR = 0.40        # 목표가 실패했을 때 라이다 최소 거리가 이 아래면(장애물에 붙어 있으면) 재시도 전에 물러난다(m)
 STUCK_SAME = 0.5          # 물러났다가 이 안에서 또 막히면 '같은 자리에서 두 번째'로 본다(m)
 BLOCK_RADIUS = 0.25       # 막는 자리(가상 장애물)의 반지름(m)
+PEER_FRESH = 2.0          # 다른 로봇 정보(/inspection/peer_obstacles)가 이보다 오래되면 지운다(s)
 SHADOW_WALL_TOL = 0.15    # 저장 지도의 벽에서 이 안에 찍힌 점은 벽으로 본다(위치 추정 오차 · 라이다 잡음). 그 밖이면 새 장애물
 SHADOW_STEP = 0.05
 SHADOW_DEPTH = 0.3        # 보인 면에서 뒤로(면에 수직으로) 채우는 깊이(m) = 장애물의 몸통으로 보는 두께. 지도의 벽을 만나면 거기서 멈춘다
@@ -220,6 +221,11 @@ class Bridge(Node):
         self.zones = []                     # [(x1, y1, x2, y2)] (지도 좌표)
         self.keepout_sent = None            # 마지막으로 보낸 (구역 목록, 지도 크기) — 바뀌었을 때만 다시 보낸다
         self.create_subscription(String, '/inspection/keepout', self.on_keepout, 5)
+        # 같은 지도의 다른 로봇(JetBot Nano, 노트북 브리지가 보냄): {"robots": [{x, y, radius_m}], "pts": [[x, y]]}.
+        # 라이다(높이 약 17 cm)에 안 잡히는 낮은 로봇이라, 몸체 원과 그 카메라가 본 장애물을 계획 맵·제어 맵에 막힌 칸으로 넣는다.
+        self.peer = None                    # (받은 시각, robots, pts)
+        self.create_subscription(String, '/inspection/peer_obstacles', self.on_peer, 5)
+        self.create_timer(0.5, self.refresh_peer)
         self.keepout_pub = self.create_publisher(OccupancyGrid, '/inspection/keepout_map', latched)
         self.create_timer(1.0, self.publish_keepout)
         if not PHYSICAL:
@@ -368,6 +374,37 @@ class Bridge(Node):
             self.publish_keepout()
             self.publish_blocks()           # 계획 맵에는 바로 넣는다(달리는 중이면 다음 경로 검사에서 다시 계획)
 
+    def on_peer(self, msg):
+        try:
+            d = json.loads(msg.data)
+            robots = [(float(r['x']), float(r['y']), float(r.get('radius_m', 0.15))) for r in d.get('robots', [])]
+            pts = [(float(x), float(y)) for x, y in d.get('pts', [])]
+        except (ValueError, KeyError, TypeError):
+            return
+        self.peer = (time.monotonic(), robots, pts)
+
+    def peer_cells(self):
+        """다른 로봇의 몸체 원 + 그 로봇이 본 장애물 칸. PEER_FRESH 초 넘게 안 오면 비운다."""
+        m = self.map_msg
+        if m is None or self.peer is None or time.monotonic() - self.peer[0] > PEER_FRESH:
+            return set()
+        res = m.info.resolution
+        ox, oy = m.info.origin.position.x, m.info.origin.position.y
+        cells = set()
+        for x, y, r in self.peer[1]:
+            n = int(math.ceil(r / res))
+            cx, cy = int((x - ox) / res), int((y - oy) / res)
+            cells |= {(cx + i, cy + j) for i in range(-n, n + 1) for j in range(-n, n + 1) if math.hypot(i, j) * res <= r}
+        cells |= {(int((x - ox) / res), int((y - oy) / res)) for x, y in self.peer[2]}
+        return cells
+
+    def refresh_peer(self):
+        cells = self.peer_cells()
+        if cells != getattr(self, 'peer_sent', set()):
+            self.peer_sent = cells
+            self.publish_keepout()
+            self.publish_blocks()
+
     def zone_cells(self):
         """금지구역이 덮는 지도 칸 {(cx, cy)}. 걸친 칸은 모두 넣는다."""
         m = self.map_msg
@@ -387,7 +424,9 @@ class Bridge(Node):
         m = self.map_msg
         if m is None:
             return
-        key = (tuple(self.zones), m.info.width, m.info.height, m.info.origin.position.x, m.info.origin.position.y)
+        peer = self.peer_cells()
+        key = (tuple(self.zones), tuple(sorted(peer)), m.info.width, m.info.height, m.info.origin.position.x,
+               m.info.origin.position.y)
         if key == self.keepout_sent:
             return
         self.keepout_sent = key
@@ -396,8 +435,9 @@ class Bridge(Node):
         grid.header.stamp = self.get_clock().now().to_msg()
         grid.info = m.info
         data = [0] * (m.info.width * m.info.height)
-        for cx, cy in self.zone_cells():
-            data[cy * m.info.width + cx] = 100
+        for cx, cy in self.zone_cells() | peer:
+            if 0 <= cx < m.info.width and 0 <= cy < m.info.height:
+                data[cy * m.info.width + cx] = 100
         grid.data = data
         self.keepout_pub.publish(grid)
 
@@ -415,6 +455,7 @@ class Bridge(Node):
             cells |= {(cx, cy) for cx, cy in self.fill
                       if math.hypot(ox + (cx + 0.5) * res - gx, oy + (cy + 0.5) * res - gy) > SHADOW_GOAL_CLEAR}
         cells |= self.zone_cells()          # 금지구역은 목표와 상관없이 늘 막혀 있다
+        cells |= self.peer_cells()          # 같은 지도의 다른 로봇과 그 로봇이 본 장애물
         grid = OccupancyGrid()
         grid.header.frame_id = m.header.frame_id
         grid.header.stamp = self.get_clock().now().to_msg()
