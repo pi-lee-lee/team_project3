@@ -87,6 +87,12 @@ ESCAPE_REAR_MIN = 0.22    # 나아가는 쪽(±35도) 라이다 거리가 이 �
 ESCAPE_CLEAR = 0.40       # 사방 라이다 최소 거리가 이만큼 되면(충돌 구역 0.22 를 넉넉히 벗어나면) 그만 간다(m)
 MAX_RETRIES = 3           # Nav2 목표가 실패했을 때 다시 보내는 횟수
 PHYSICAL_PATH_CHECK_SEC = 5.0  # 실기 경로 확인의 응답 제한(초)
+# 다른 로봇(JetBot Nano)의 몸체 · 장애물은 웹이 금지구역으로 보내 수시로 바뀐다. 경로가 없을 때 금지구역이 막 바뀌고 있었으면
+# 그 로봇이 길을 막은 것일 수 있다 → 바로 '진입 불가'로 끝내지 않고 이만큼까지 기다리며 다시 보고, 길이 열리면 다시 간다.
+# (2026-12-23 15:19 M30: Nano 가 통로에 있던 35초 뒤 진입 불가로 작업이 끝났다)
+PEER_WAIT_MAX_SEC = 60.0
+PEER_WAIT_STEP_SEC = 3.0
+PEER_ZONE_RECENT_SEC = 10.0   # 금지구역이 이 안에 바뀌었으면 '움직이는 로봇이 있다'로 본다
 # 바퀴 명령 형식: ROS 2 Jazzy(실제 터틀봇 · Jazzy 시뮬레이션)는 /cmd_vel 이 TwistStamped, Humble 은 Twist.
 # 제어기 출력(/cmd_vel_nav)도 같은 형식이다(Nav2 enable_stamped_cmd_vel). 시뮬레이션에서 CMD_VEL_STAMPED=0 이면 Twist.
 EXIT_STALL_SEC = 5.0      # 비상구 앞 구역 안에서 이만큼 목표에 가까워지지 못하면 막힌 것으로 보고 바로 끝낸다
@@ -219,6 +225,7 @@ class Bridge(Node):
         self.create_timer(1.0, self.publish_blocks)
         # 금지구역: 서버가 보낸 직사각형 목록. 계획 맵(virtual_map 에 합침)과 제어 맵(keepout_map)에 막힌 칸으로 넣는다
         self.zones = []                     # [(x1, y1, x2, y2)] (지도 좌표)
+        self.zones_changed_at = -math.inf   # 금지구역이 마지막으로 바뀐 시각(monotonic)
         self.keepout_sent = None            # 마지막으로 보낸 (구역 목록, 지도 크기) — 바뀌었을 때만 다시 보낸다
         self.create_subscription(String, '/inspection/keepout', self.on_keepout, 5)
         # 같은 지도의 다른 로봇(JetBot Nano, 노트북 브리지가 보냄): {"robots": [{x, y, radius_m}], "pts": [[x, y]]}.
@@ -371,6 +378,10 @@ class Bridge(Node):
         if zones != self.zones:
             self.get_logger().info(f'keepout zones: {len(zones)}')
             self.zones = zones
+            if zones and zones != getattr(self, 'zones_seen', None):
+                # 비어 있다가 같은 구역이 돌아오는 것(웹이 가끔 빈 목록을 보냄)은 바뀐 것으로 치지 않는다
+                self.zones_changed_at = time.monotonic()
+                self.zones_seen = zones
             self.publish_keepout()
             self.publish_blocks()           # 계획 맵에는 바로 넣는다(달리는 중이면 다음 경로 검사에서 다시 계획)
 
@@ -938,12 +949,33 @@ class Bridge(Node):
                 res = future.result()
             except Exception:
                 return self.finish_physical_path_check(g, detail='경로 계산 결과를 받지 못함')
-            blocked = (res.status == GoalStatus.STATUS_ABORTED and res.result.error_code in (
-                ComputePathToPose.Result.NO_VALID_PATH, ComputePathToPose.Result.GOAL_OCCUPIED))
+            # 경로 계산이 실패한 모든 경우(목표·출발점이 장애물, 길 없음, 시간 초과 등)를 막힘으로 본다.
+            # 2026-12-24 10:54: nano가 M30 위에 있어 NavFn이 "start or goal is an obstacle"(오류 200)로
+            # 실패했고, 막힘으로 안 봐서 기다리지 않고 바로 포기했다.
+            blocked = res.status == GoalStatus.STATUS_ABORTED and res.result.error_code not in (
+                ComputePathToPose.Result.TF_ERROR, ComputePathToPose.Result.INVALID_PLANNER)
             blocked |= res.status == GoalStatus.STATUS_SUCCEEDED and not res.result.path.poses
+            waited = g.get('peer_waited', 0.0)
             if blocked:
+                if waited < PEER_WAIT_MAX_SEC and not g['user_cancel']:
+                    # 가는 도중 막혔다(다른 로봇 · 사람 · 물건): 최대 PEER_WAIT_MAX_SEC 기다리며 다시 본다
+                    if not waited:
+                        self.get_logger().info(f'no path (plan error {res.result.error_code}) → wait up to '
+                                               f'{PEER_WAIT_MAX_SEC:.0f}s and look again')
+                    g['peer_waited'] = waited + PEER_WAIT_STEP_SEC
+                    check['deadline'] = time.monotonic() + PEER_WAIT_STEP_SEC + PHYSICAL_PATH_CHECK_SEC
+                    self.create_timer_once(PEER_WAIT_STEP_SEC, lambda: self.recheck_after_peer(g, extra))
+                    return
+                note = f' ({waited:.0f}초 기다린 후)' if waited else ''
                 return self.finish_physical_path_check(g, 'ABORTED', 'BLOCKED_NO_PATH',
-                                                       '경로 없음: 현재 비용 지도에 진입 가능한 경로가 없습니다')
+                                                       '경로 없음: 현재 비용 지도에 진입 가능한 경로가 없습니다' + note)
+            if waited and res.status == GoalStatus.STATUS_SUCCEEDED and not g['user_cancel']:
+                # 기다리는 동안 길이 열렸다 → 다시 간다
+                self.get_logger().info(f'path open after waiting {waited:.0f}s for the other robot → drive again')
+                g.pop('physical_path_check', None)
+                g.update(retried=True, stalled=False, best=None, progress_at=time.monotonic(), handle=None)
+                self.start_nav(g)
+                return
             detail = ('경로는 계산됐으나 현재 주행은 종료됨' if res.status == GoalStatus.STATUS_SUCCEEDED
                       else f'경로 여부 확인 실패 (계획 오류 {res.result.error_code})')
             self.finish_physical_path_check(g, detail=detail)
@@ -970,6 +1002,11 @@ class Bridge(Node):
             self.planner.send_goal_async(req).add_done_callback(accepted)
         except Exception:
             self.finish_physical_path_check(g, detail='경로 계산을 시작하지 못함')
+
+    def recheck_after_peer(self, g, extra):
+        if self.goal is not g or g['user_cancel'] or g.get('preempted') or not g.get('physical_path_check'):
+            return
+        self.check_physical_path(g, extra)
 
     def finish_physical_path_check(self, g, state='ABORTED', code=None, detail='', *, cancel_plan=False):
         if self.goal is not g:         # 취소·교체·시간 초과 이후의 늦은 콜백은 결과를 다시 보고하지 않는다.

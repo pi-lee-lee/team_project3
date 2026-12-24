@@ -128,6 +128,8 @@ DEPTH_WALL_SKIP_M = .15     # ... unless the map already has a wall there (parti
 PEER_MARK_PAD_M = .2        # camera points within a peer robot's radius + this are that robot (its map
                             # pose was 0.2 m off what our camera saw, 2026-12-21 07:46): not marked,
 PEER_TRAIL_S = 30.          # ... and marks where it stood in the last this many seconds come off
+SIDE_SPOT_MAX_STD_M = .22  # pose std accepted at a side spot: the robot on the goal hides its marker, so no
+                           # fix comes there (2026-12-23 17:22-17:25: 3 min of search turns 8 cm from it)
 SIDE_SPOT_M = .6            # a standing robot on our goal: stop this far to its side instead (same facing,
                             # or facing the goal's marker), beside it (2026-12-23: 4 min waiting at M30)
 PEER_GOAL_CLEAR_M = .15     # a peer robot (disk + this) over our goal is left off the route map
@@ -683,6 +685,12 @@ class HintPose:
 LOOK_MAX_M, LOOK_MAX_OFF_NORMAL_DEG, LOOK_FACING_DEG, LOOK_AGAIN_M = 2.2, 55., 15., .3   # localizer reads to 2.3 m since 2026-12-11 (was 1.8: marker 25 at 1.85-2.0 m never read)
 
 
+def same_spots(spots, robots, tol_m=.05):
+    """The robots stand where spots ((x, y) list, one per robot) says, each within tol_m."""
+    return bool(spots) and len(spots) == len(robots) and all(
+        math.hypot(a[0] - r['x'], a[1] - r['y']) <= tol_m for a, r in zip(spots, robots))
+
+
 def side_spots(goal, heading_rad, offset_m=SIDE_SPOT_M):
     """The two spots offset_m to the left and right of goal, across heading_rad."""
     gx, gy = goal
@@ -865,8 +873,38 @@ MOVING_HALF_FOV_DEG = 30.   # half the camera's horizontal view
 MOVING_KEEP_S = .8          # a moving object not seen again for this long is gone
 MOVING_PREDICT_S = 1.       # where it will be: now and this far ahead, for the wait
 MOVING_RADIUS_PAD_M = .08   # added to its measured half-size
+MOVING_MAX_RAW_STD_M = .15  # moving is judged only on a localizer pose this good (its std counts
+                            # turns too; 2026-12-23 15:22:25 a box at std 0.19 'moved' 0.2 m/s
+                            # and its marks were cleared, then hit)
 MOVING_WAIT_MAX_S = 10.     # waited this long: it does not leave, treat it as standing (mark, route round)
 
+# Something was marked near ahead (kept even after its mark was cleared) and the camera gives no
+# range now: short steps, no extension. 2026-12-23 15:23: a box's marks were cleared as 'moving',
+# stereo said 'unknown' at 0.2 m, the map said 2.3 m clear: one 8 s pulse into the box.
+CAUTION_RANGE_M = 1.        # a mark this near the axle ...
+CAUTION_HALF_DEG = 40.      # ... within this of the heading ...
+CAUTION_KEEP_S = 120.       # ... made this recently
+CAUTION_STEP_M = .12        # ... allows forward steps of at most this
+# A view filled by one flat surface while driving forward: pressed against it (no floor, no
+# edge in sight). 2026-12-23 15:22:36 / 15:23:09 box face: 8x6 block-mean range 21-58; the
+# 519 pairs kept today otherwise >= 80, except a trouser leg in front (60).
+# 'short_room' (no room for one step along the route) again and again on one spot: the route
+# squeezes between marks the corridor check will not pass. 2026-12-23 16:19:36-16:20:12 fifteen
+# short_room / goal_turn rounds beside the boxes, then the goal timed out. After this many
+# within SHORT_ROOM_NEAR_M and SHORT_ROOM_WINDOW_S the way ahead is marked and the route replanned
+# (the mark is dropped again if it closes every way).
+# A check that raised: stand still and go on with the next view; the run ends only if they keep
+# coming (2026-12-23 15:40, 15:55, 17:05: one error each ended the whole run).
+CHECK_ERROR_MAX = 5
+CHECK_ERROR_WINDOW_S = 30.
+SHORT_ROOM_REPEATS = 3
+SHORT_ROOM_NEAR_M = .15
+SHORT_ROOM_WINDOW_S = 60.
+FACE_GRID = (8, 6)
+FACE_RANGE = 66.            # max - min of the grid's block means (0-255) below this: a face
+FACE_VIEWS = 2              # ... in this many left views running ...
+FACE_GAP_S = .15            # ... at least this far apart ...
+FACE_AFTER_S = .3           # ... from this far into a forward pulse
 
 def cluster_points(points, link_m=MOVING_LINK_M):
     """Groups of (x, y) points (lists of indices), linked when nearer than link_m."""
@@ -898,7 +936,8 @@ class MovingTracker:
         self.next_id = 0
         self.frozen = set()     # waited out (MOVING_WAIT_MAX_S): from now on standing
 
-    def update(self, t, pose, points):
+    def update(self, t, pose, points, since=-math.inf):
+        """since: views before this (the end of the last turn) are not compared with this one."""
         x, y, yaw = pose
         c, s_ = math.cos(yaw), math.sin(yaw)
         world = [(x + f * c + r * s_, y + f * s_ - r * c) for r, f in points]
@@ -932,7 +971,12 @@ class MovingTracker:
                 self.tracks.append(best)
             used.add(id(best))
             best['hist'].append((t, o['x'], o['y'], o['n']))
-            best['hist'] = [h for h in best['hist'] if t - h[0] <= MOVING_WINDOW_S]
+            since_k = min(since, t)     # this view is always kept (a view inside the turn's settle
+                                        # emptied the history: 15:55:41 IndexError, run stopped)
+            kept = [h for h in best['hist'] if t - h[0] <= MOVING_WINDOW_S and h[0] >= since_k]
+            if len(kept) < len(best['hist']) and any(h[0] < since_k for h in best['hist']):
+                best['confirm'] = 0         # seen before the turn: a fresh start
+            best['hist'] = kept
             best['size'], best['idx'], best['seen'], best['edge'] = o['size'], o['idx'], t, o['edge']
             t0, x0, y0, _ = best['hist'][0]
             span = t - t0
@@ -976,6 +1020,37 @@ class MovingTracker:
             out.append(dict(x=x, y=y, radius_m=r))
             out.append(dict(x=x + vx * ahead_s, y=y + vy * ahead_s, radius_m=r))
         return out
+
+
+def last_turn_end(pulses, t, settle_s=None):
+    """End (+ settle_s) of the last left/right pulse that started before t, or -inf."""
+    settle_s = TURN_VIEW_SETTLE_S if settle_s is None else settle_s
+    for start, kind, seconds in reversed(pulses):
+        if start <= t and kind in ('left', 'right'):
+            return start + seconds + settle_s
+    return -math.inf
+
+
+def caution_ahead(axle, marks, now, range_m=CAUTION_RANGE_M, half_deg=CAUTION_HALF_DEG,
+                  keep_s=CAUTION_KEEP_S):
+    """A mark (t, x, y) made within keep_s lies within range_m of the axle (x, y, yaw) and
+    half_deg of its heading."""
+    x, y, yaw = axle
+    for t, mx, my in marks:
+        if now - t > keep_s:
+            continue
+        d = math.hypot(mx - x, my - y)
+        a = math.atan2(my - y, mx - x) - yaw
+        if d <= range_m and abs(math.degrees(math.atan2(math.sin(a), math.cos(a)))) <= half_deg:
+            return True
+    return False
+
+
+def face_spread(gray, grid=FACE_GRID):
+    """max - min of the block means of a grey image on a grid (cols, rows)."""
+    import cv2
+    small = cv2.resize(gray, grid, interpolation=cv2.INTER_AREA).astype(float)
+    return float(small.max() - small.min())
 
 
 def tracker_last(tracker):
@@ -1308,6 +1383,7 @@ class GoalPlanner:
         self.sticky = np.zeros(self.walls.shape, bool)          # bump marks: the camera missed those
         self.peer = np.zeros_like(self.walls)     # another robot and its lidar (set_peer)
         self.peer_key = None
+        self.peer_centre_m = None                 # axle distance to the nearest robot centre (set_peer)
         self._inflate()
         self.set_goal(marker, point, heading_deg, face_xy)
 
@@ -1335,6 +1411,13 @@ class GoalPlanner:
     CORE_M = .10                  # never plan through this close to an obstacle (robot circle 0.125)
     WALL_COST = 2.                # A*: extra cost factor per step right at RADIUS_M, 0 past WIDE_M
     WIDE_M = .24                  # preferred distance off walls where the room allows
+    MARK_WIDE_M = .45             # preferred axle distance off a camera mark (box) where the room allows:
+                                  # 2026-12-23 15:39 passed 0.28 m off a box's marks with room to spare
+    MARK_COST = 4.                # A*: extra cost factor per step at the hard mark gap, 0 past MARK_WIDE_M
+    PEER_WIDE_M = .70             # preferred axle distance from another robot's centre where the room allows:
+                                  # 2026-12-23 17:26 the route ran 0.5 m from the parked TurtleBot and a
+                                  # 13 cm pose error put the nano 0.39 m from it (bodies ~5 cm apart)
+    PEER_COST = 4.
     END_CLEAR_M = .30             # axle off a free wall end (robot circle + 17.5 cm) where the room allows
 
     def _inflate(self):
@@ -1345,6 +1428,11 @@ class GoalPlanner:
                 src = np.maximum(np.maximum(self.walls, self.extra), self.peer)
             return self.cv2.dilate(src, kernel) > 0
         self.blocked, self.core, self.wide = grow(self.RADIUS_M), grow(self.CORE_M), grow(self.WIDE_M)
+        # The core without the other robot: its disk is already padded (PEER_ROUTE_PAD_M), and
+        # a nano that drifted into that pad could not leave it (2026-12-23 17:26: 0.39 m from
+        # the parked TurtleBot's centre, inside its core, every plan failed: goal_unreachable).
+        self.core_fixed = (grow(self.CORE_M, np.maximum(self.walls, self.extra))
+                           if self.peer.any() else self.core)
         if self.CAMERA_MARK_GAP_M > self.RADIUS_M - ROBOT_RADIUS_M and self.extra.any():
             # Camera marks get more room than the map's walls: a plain box is marked at its
             # edges only and up to ~0.1 m off (2026-12-18 11:26: passed 5 cm off the marks, hit).
@@ -1354,6 +1442,8 @@ class GoalPlanner:
         obstacles = np.maximum(np.maximum(self.walls, self.extra), self.peer)
         self.wall_dist_m = self.cv2.distanceTransform((obstacles == 0).astype(np.uint8),
                                                       self.cv2.DIST_L2, 5) * self.GRID_M
+        self.mark_dist_m = (self.cv2.distanceTransform((self.extra == 0).astype(np.uint8), self.cv2.DIST_L2, 5)
+                            * self.GRID_M if self.extra.any() else None)
 
     def block_ahead(self, pose, distance_m=.3, width_m=.2, right_m=0.):
         """Mark the floor just ahead of pose as an obstacle (the camera kept seeing one);
@@ -1475,6 +1565,13 @@ class GoalPlanner:
         if key == self.peer_key:
             return False
         self.peer, self.peer_key = grid, key
+        if robots:
+            centres = np.full_like(self.walls, 255)
+            for r in robots:
+                centres[self.cell(r['x'], r['y'])] = 0
+            self.peer_centre_m = self.cv2.distanceTransform(centres, self.cv2.DIST_L2, 5) * self.GRID_M
+        else:
+            self.peer_centre_m = None
         self._inflate()
         return True
 
@@ -1567,7 +1664,7 @@ class GoalPlanner:
         # marked around the robot left no route: it turned to marker 23 and waited.
         rows, cols = np.ogrid[:self.ny, :self.nx]
         reach = (radius_m + 2 * self.GRID_M) / self.GRID_M
-        free |= ((rows - s0[0]) ** 2 + (cols - s0[1]) ** 2 <= reach ** 2) & ~self.core
+        free |= ((rows - s0[0]) ** 2 + (cols - s0[1]) ** 2 <= reach ** 2) & ~self.core_fixed
         free[s0] = True
         # A* (2026-12-11, replaced breadth-first search): step cost = length (diagonal sqrt 2)
         # x (1 + WALL_COST inside WIDE_M of a wall, growing toward RADIUS_M), so the route is
@@ -1575,6 +1672,18 @@ class GoalPlanner:
         import heapq
         near = np.clip((self.WIDE_M - self.wall_dist_m) / (self.WIDE_M - self.RADIUS_M), 0., 1.)
         weight = 1. + self.WALL_COST * near
+        if getattr(self, 'mark_dist_m', None) is not None:
+            # Boxes the camera marked: keep well off them where the room allows (soft; the hard
+            # limit stays ROBOT_RADIUS_M + CAMERA_MARK_GAP_M, so no way is closed by this).
+            hard = ROBOT_RADIUS_M + self.CAMERA_MARK_GAP_M
+            weight = weight + self.MARK_COST * np.clip((self.MARK_WIDE_M - self.mark_dist_m)
+                                                       / (self.MARK_WIDE_M - hard), 0., 1.)
+        if getattr(self, 'peer_centre_m', None) is not None:
+            # Other robots: keep PEER_WIDE_M from their centres where the room allows (soft; the
+            # padded disk stays the hard limit, so no way is closed by this).
+            hard = .22 + PEER_ROUTE_PAD_M + self.RADIUS_M
+            weight = weight + self.PEER_COST * np.clip((self.PEER_WIDE_M - self.peer_centre_m)
+                                                       / (self.PEER_WIDE_M - hard), 0., 1.)
         prev = np.full(blocked.shape + (2,), -1, np.int32)
         cost = np.full(blocked.shape, np.inf)
         cost[s0] = 0.
@@ -2148,6 +2257,13 @@ class Policy:
         self.ended, self.command, self.until = reason, 'stop', -math.inf
         return 'stop', reason
 
+    def on_check_error(self, now):
+        """A check raised: stop where it is and wait for a fresh view."""
+        if self.command == 'forward':
+            self.last_forward_s -= max(0., self.until - now)      # only what was driven
+        self.command, self.until, self.stopped_at, self.check = 'stop', -math.inf, now, None
+        self.counts['check_error'] = self.counts.get('check_error', 0) + 1
+
     def on_no_progress(self, now):
         """Marker fixes say the forward steps did not move the robot: back off as after a bump."""
         if self.contact is not None:
@@ -2305,6 +2421,8 @@ class Policy:
                     seconds = forward_pulse_s(self.check.get('clearance_m'), self.forward_pulse,
                                               self.max_forward_pulse, self.forward_speed)
                 seconds = min(seconds, goal[1] / self.forward_speed)
+                if self.check.get('caution'):
+                    seconds = min(seconds, CAUTION_STEP_M / self.forward_speed)
                 # The map route corridor (robot circle + pose std) bounds the step too: in the
                 # 07:33 m22 run 'clear' steps of 0.45 m with 0.07 m route room ended too close.
                 room = (self.check.get('map') or {}).get('path_clearance_m')
@@ -2318,8 +2436,11 @@ class Policy:
         if state == 'clear' and goal is None:
             self.turns = 0
             self.counts['forward'] += 1
-            return self._pulse('forward', forward_pulse_s(self.check.get('clearance_m'), self.forward_pulse,
-                                                          self.max_forward_pulse, self.forward_speed), now, 'clear')
+            seconds = forward_pulse_s(self.check.get('clearance_m'), self.forward_pulse,
+                                      self.max_forward_pulse, self.forward_speed)
+            if self.check.get('caution'):
+                seconds = min(seconds, CAUTION_STEP_M / self.forward_speed)
+            return self._pulse('forward', max(.1, seconds), now, 'clear')
         self.counts['blocked' if state == 'blocked' else 'unknown'] += 1
         if self.turns >= self.max_turns:
             return self._stuck('no_clear_way', now)
@@ -2333,7 +2454,7 @@ class Policy:
         """Seconds more of forward motion a view taken during the pulse allows, or None."""
         c, age = self.check, now - self.check_time
         goal = c.get('goal')
-        if c['state'] != 'clear' or age > self.continuous_max_age:
+        if c['state'] != 'clear' or age > self.continuous_max_age or c.get('caution'):
             return None
         if goal is not None and goal[0] != 'forward':
             return None                       # a turn is due: finish the pulse, stop, look, turn
@@ -2584,6 +2705,13 @@ def main():
         return not next_goal(pose, 'skipped_' + reason)
     policy.on_stuck = skip_goal
 
+    def remember_marks(xy):
+        """Where things were marked, kept CAUTION_KEEP_S even if the marks are cleared."""
+        marks = s.setdefault('recent_marks', collections.deque(maxlen=400))
+        now = monotonic()
+        for x, y in xy:
+            marks.append((now, float(x), float(y)))
+
     def goal_advice(pose_report, pose_age, state, camera_blocked=None, obstacle_xz=None):
         """Planner advice for this check, or ('search',) when the pose is not trusted."""
         if patrol.get('over'):
@@ -2591,7 +2719,10 @@ def main():
             # lap with its photo (2026-12-23 12:36: 12 'reached' in one second).
             return patrol['over']
         p = pose_report or {}
-        if not pose_trusted(p, pose_age, pose_std_limit(p, planner.goal, s['walls'])):
+        std_limit = pose_std_limit(p, planner.goal, s['walls'])
+        if patrol.get('side') is not None:
+            std_limit = max(std_limit, SIDE_SPOT_MAX_STD_M)
+        if not pose_trusted(p, pose_age, std_limit):
             if 'x_m' in p and p.get('std_m', 1.) <= RELOOK_MAX_STD_M and pose_age <= MAP_MAX_AGE_S:
                 # Just past the limit after a fix: turn to a marker the camera could read
                 # instead of a full search turn.
@@ -2626,7 +2757,10 @@ def main():
                 record('hint_look', marker=look[0], pose=[round(v, 3) for v in pose[:2]])
         kind, value = goals[patrol['index']]
         target = value if kind == 'marker' else faced_marker(value, markers)
-        target_seen = target is None or (str(p.get('marker_id')) == str(target) and p.get('since_marker_s', 99.) < 2.)
+        # At a side spot the robot standing on the goal hides the marker: the photo is taken
+        # from there without it (2026-12-23 17:22-17:25: the TurtleBot in front of M30).
+        target_seen = target is None or patrol.get('side') is not None or (
+            str(p.get('marker_id')) == str(target) and p.get('since_marker_s', 99.) < 2.)
         axle = axle_pose(pose)
         # Another robot on the same map (the TurtleBot, via the laptop bridge): its footprint
         # and its lidar points are obstacles for the route while fresh.
@@ -2640,14 +2774,18 @@ def main():
             # A standing robot on the goal (the TurtleBot parked at M30, 2026-12-23: we waited
             # 4 min): take the spot SIDE_SPOT_M beside it, facing the goal's marker.
             gx, gy = planner.goal
-            if any(math.hypot(r['x'] - gx, r['y'] - gy) < r.get('radius_m', .22) + PEER_ROUTE_PAD_M + planner.RADIUS_M
-                   for r in robots):
+            on_goal = [r for r in robots
+                       if math.hypot(r['x'] - gx, r['y'] - gy) < r.get('radius_m', .22) + PEER_ROUTE_PAD_M + planner.RADIUS_M]
+            if on_goal:
+                # SIDE_SPOT_M beside where the robot actually stands, not beside the goal point
+                # (2026-12-23: the TurtleBot parks off the point; the user asked for 60 cm from it).
+                blocker = min(on_goal, key=lambda r: math.hypot(r['x'] - gx, r['y'] - gy))
                 if kind == 'marker':
                     m = markers[str(value)]
                     heading = math.radians(m['normal_yaw_deg']) + math.pi
                 else:
                     heading = math.radians(value[2]) if len(value) == 3 else pose[2]
-                spot = pick_side_spot(planner, (gx, gy), heading, robots, axle[:2])
+                spot = pick_side_spot(planner, (blocker['x'], blocker['y']), heading, robots, axle[:2])
                 if spot is None:
                     if not patrol.get('side_none'):
                         patrol['side_none'] = True
@@ -2664,6 +2802,7 @@ def main():
                                      (markers[str(target)]['x_m'], markers[str(target)]['y_m']))
                     s['peer_applied'] = None          # the robot on the old goal is an obstacle now
                     record('side_spot', goal=[round(gx, 3), round(gy, 3)], spot=list(spot), heading_deg=round(face, 1),
+                           from_robot_m=round(math.hypot(spot[0] - blocker['x'], spot[1] - blocker['y']), 3),
                            robots=[[r.get('x'), r.get('y')] for r in robots])
         last = s.get('peer_applied')
         moved = last is None or len(last[1]) != len(robots) or any(
@@ -2705,6 +2844,18 @@ def main():
             gone = planner.clear_near(trail, radius)
             if gone:
                 record('moving_marks_cleared', cells=gone)
+        room_hit = s.pop('room_mark', None)
+        if room_hit is not None and not args.no_avoid:
+            saved = (planner.extra.copy(), planner.extra_t.copy(), planner.extra_first.copy(),
+                     planner.sticky.copy(), planner.held.copy())
+            planner.block_ahead(axle_pose(room_hit), distance_m=ROBOT_RADIUS_M + .1, width_m=.26)
+            if planner.plan(axle[:2])[1] > planner.REACHED_M:
+                planner.extra, planner.extra_t, planner.extra_first, planner.sticky, planner.held = saved
+                planner._inflate()
+                planner.last_route = None
+                record('short_room_mark_dropped', pose=[round(v, 3) for v in room_hit])
+            else:
+                record('short_room_marked', pose=[round(v, 3) for v in room_hit])
         hit = s.pop('contact_mark', None)
         if hit is not None and not args.no_avoid:
             # Bumped into something driving forward (a plain box stereo could not range,
@@ -2714,6 +2865,8 @@ def main():
             planner.block_ahead(axle_pose(hit[:3]), distance_m=ROBOT_RADIUS_M + .06,
                                 width_m=.26 if not side else .16, right_m=.1 * side)
             record('avoid_contact_marked', pose=[round(v, 3) for v in hit])
+            hx, hy, hyaw = axle_pose(hit[:3])
+            remember_marks([(hx + (ROBOT_RADIUS_M + .06) * math.cos(hyaw), hy + (ROBOT_RADIUS_M + .06) * math.sin(hyaw))])
             advice = planner.advise(axle)
         else:
             advice = planner.advise(axle)
@@ -2743,10 +2896,12 @@ def main():
                     record('avoid_dropped', cells=new, why='depth')
                 else:
                     cx, cy, cyaw = centreline_pose(pose)
+                    map_xy = [[round(cx + f * math.cos(cyaw) + r * math.sin(cyaw), 3),
+                               round(cy + f * math.sin(cyaw) - r * math.cos(cyaw), 3)] for r, f in depth_xz]
                     record('depth_marked', cells=new,
                            pose=[round(pose[0], 3), round(pose[1], 3), round(math.degrees(pose[2]), 1)],
-                           map_xy=[[round(cx + f * math.cos(cyaw) + r * math.sin(cyaw), 3),
-                                    round(cy + f * math.sin(cyaw) - r * math.cos(cyaw), 3)] for r, f in depth_xz])
+                           map_xy=map_xy)
+                    remember_marks(map_xy)
                     s['mark_frame'] = True       # keep the pair: what the web map's red points came from
                 advice = planner.advise(axle)
         if (advice[0] == 'forward' and camera_blocked and obstacle_xz and not args.no_avoid
@@ -2761,6 +2916,9 @@ def main():
             else:
                 record('avoid_marked', cells=new, points=len(obstacle_xz),
                        pose=[round(pose[0], 3), round(pose[1], 3), round(math.degrees(pose[2]), 1)])
+                cx, cy, cyaw = centreline_pose(pose)
+                remember_marks([(cx + f * math.cos(cyaw) + r * math.sin(cyaw),
+                                 cy + f * math.sin(cyaw) - r * math.cos(cyaw)) for r, f in obstacle_xz])
                 advice = planner.advise(axle)
                 if advice[0] == 'forward':
                     advice = ('turn', 'left' if (sum(a for a, _ in obstacle_xz) > 0) else 'right', .2)
@@ -2769,6 +2927,13 @@ def main():
             # after YIELD_MAX_S, route round its route band if that leaves a way.
             route = ((getattr(planner, 'last_route', None) or (([], 0.), None))[0][0])
             meet = route_conflict(route, peer.get('robots', []), peer.get('route', []))
+            if meet is not None and same_spots(s.get('detour_peer'), peer.get('robots', [])):
+                # Already routed round it where it stands: the route keeps the planner's 9 cm off
+                # its body, the yield check wants 15 cm, and each check yielded and detoured again
+                # (2026-12-23 15:08: 28 times in 2 s). Follow the detour while it stays put.
+                meet = None
+            elif meet is not None:
+                s['detour_peer'] = None
             if meet is None:
                 if s.get('yield_since') is not None:
                     record('yield_end', waited_s=round(monotonic() - s['yield_since'], 1))
@@ -2797,6 +2962,8 @@ def main():
                         detour = planner.advise(axle)
                         record('yield_detour', waited_s=round(waited, 1), peer_still_s=round(still, 1))
                         s['yield_since'] = None
+                        if still >= PEER_STILL_S:
+                            s['detour_peer'] = [(r['x'], r['y']) for r in peer.get('robots', [])]
                     elif not s.get('yield_no_way'):
                         # No way round that keeps clear of it (the goal is beside it): wait, do not
                         # creep in (2026-12-22 16:20: 82 detours in 30 s, then touched it).
@@ -2957,6 +3124,41 @@ def main():
         with laptop_lock:
             s['frame_log'][side].append(entry)
         policy.on_image(monotonic())
+        if side == 'left' and not args.no_contact:
+            check_face(message)
+
+    def check_face(message):
+        """Pressed against a flat face while driving forward (FACE_*): stop, back off, mark ahead."""
+        now = monotonic()
+        if policy.command != 'forward' or now - (policy.pulse_start or now) < FACE_AFTER_S:
+            s['face_views'] = 0
+            return
+        if now - s.get('face_time', -math.inf) < FACE_GAP_S:
+            return
+        s['face_time'] = now
+        try:
+            if isinstance(message, CompressedImage):
+                gray = cv2.imdecode(np.frombuffer(message.data, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+            else:
+                gray = to_gray(message)
+            spread = face_spread(gray)
+        except Exception:          # never stop the image feed over this
+            return
+        s['face_views'] = s.get('face_views', 0) + 1 if spread < FACE_RANGE else 0
+        if s['face_views'] < FACE_VIEWS:
+            return
+        s['face_views'] = 0
+        pose = s['pose'] or {}
+        record('face_blocked', spread=round(spread, 1), after_s=round(now - policy.pulse_start, 2),
+               pose=[pose.get('x_m'), pose.get('y_m'), pose.get('yaw_deg')])
+        with policy_lock:
+            stopped = policy.on_contact('face', now)
+        if stopped:
+            s['contact_time'] = now
+            if args.execute:
+                cmd_pub.publish(Twist())
+            if 'x_m' in pose:
+                s['contact_mark'] = (pose['x_m'], pose['y_m'], math.radians(pose['yaw_deg']), 0.)
 
     def on_status(message):
         try:
@@ -3112,7 +3314,7 @@ def main():
                 return color_cache[0]
             # The pose as it was when these frames arrived, not now.
             pose_t, pose_now = s['pose_time'], s['pose']
-            for t, p in reversed(s['pose_hist']):
+            for t, p in reversed(list(s['pose_hist'])):
                 if t <= min(ml, mr):
                     pose_t, pose_now = t, p
                     break
@@ -3144,7 +3346,7 @@ def main():
                             hint_pose)
         pose_now = after_contact(pose_now, taken, s.get('contact_time'))
         stereo = image['stereo']
-        smear_dps, gyro_smear = gyro_smeared(s.get('gyro', ()), min(ml, mr))
+        smear_dps, gyro_smear = gyro_smeared(list(s.get('gyro', ())), min(ml, mr))
         s['smear_dps'] = None if smear_dps is None else round(smear_dps, 1)
         if taken_while_turning(s['pulses'], min(ml, mr)) or gyro_smear:
             if gyro_smear:
@@ -3158,7 +3360,8 @@ def main():
         s['depth_xz'] = stereo.get('depth_xz')
         s['free_line'] = None if stereo.get('smeared') else stereo.get('floor_line')
         if (not args.no_moving and not stereo.get('smeared') and pose_now and 'x_m' in pose_now
-                and pose_now.get('std_m', 1.) <= MARK_MAX_STD_M):
+                and pose_now.get('std_m', 1.) <= MARK_MAX_STD_M
+                and (s['pose'] or {}).get('std_m', 1.) <= MOVING_MAX_RAW_STD_M):
             # Moving objects (a person, another team's robot): tracked over the views, kept off
             # the route map; goal_advice waits while one is near the next metre of the route.
             cpose = centreline_pose((pose_now['x_m'], pose_now['y_m'], math.radians(pose_now['yaw_deg'])))
@@ -3166,21 +3369,22 @@ def main():
             for t_k, r_k in s.pop('skipped_views', []):
                 # Views skipped while the last check replanned: tracked only, at their own pose.
                 p_k = None
-                for t_p, p in reversed(s['pose_hist']):
+                for t_p, p in reversed(list(s['pose_hist'])):
                     if t_p <= t_k:
                         p_k = p
                         break
-                if (p_k is None or 'x_m' not in p_k or p_k.get('std_m', 1.) > MARK_MAX_STD_M
-                        or taken_while_turning(s['pulses'], t_k) or gyro_smeared(s.get('gyro', ()), t_k)[1]
+                if (p_k is None or 'x_m' not in p_k or p_k.get('std_m', 1.) > min(MARK_MAX_STD_M, MOVING_MAX_RAW_STD_M)
+                        or taken_while_turning(s['pulses'], t_k) or gyro_smeared(list(s.get('gyro', ())), t_k)[1]
                         or t_k <= tracker_last(tracker)):
                     continue
                 cp_k = centreline_pose((p_k['x_m'], p_k['y_m'], math.radians(p_k['yaw_deg'])))
-                tracker.update(t_k, cp_k, depth_off_walls(cp_k, list(r_k['stereo'].get('depth_xz') or []), s['walls']))
+                tracker.update(t_k, cp_k, depth_off_walls(cp_k, list(r_k['stereo'].get('depth_xz') or []), s['walls']),
+                               since=last_turn_end(s['pulses'], t_k))
                 s['skipped_tracked'] = s.get('skipped_tracked', 0) + 1
             # Off the mapped walls: marker boards and partition feet changed shape between views
             # and were called moving (2026-12-21 replay: 6 of 13 calls).
             tracker.update(taken, cpose, depth_off_walls(cpose, [tuple(q) for q in (stereo.get('depth_xz') or [])],
-                                                         s['walls']))
+                                                         s['walls']), since=last_turn_end(s['pulses'], taken))
             movers = tracker.moving_now(taken)
             suspects = [tr for tr in tracker.tracks
                         if tr['seen'] == taken and tr['confirm'] > 0 and not tr['moving'] and tr['id'] not in tracker.frozen]
@@ -3249,6 +3453,14 @@ def main():
             status_pub_patrol.publish(String(data=json.dumps(dict(
                 goal=list(goals[patrol['index']]), index=patrol['index'], lap=patrol['laps'],
                 advice=list(result['goal'])))))
+        if (result['state'] == 'clear' and stereo.get('clearance_m') is None and pose_now and 'x_m' in pose_now
+                and caution_ahead(axle_pose((pose_now['x_m'], pose_now['y_m'], math.radians(pose_now['yaw_deg']))),
+                                  list(s.get('recent_marks', ())), monotonic())):
+            result['caution'] = True
+            if monotonic() - s.get('caution_logged', -math.inf) > 2.:
+                s['caution_logged'] = monotonic()
+                record('caution', source=result.get('source'), stereo=stereo.get('state'),
+                       pose=[pose_now['x_m'], pose_now['y_m'], pose_now['yaw_deg']])
         if pose_now and 'x_m' in pose_now:
             result['pose_used'] = {k: pose_now.get(k) for k in ('x_m', 'y_m', 'yaw_deg', 'std_m', 'source', 'hint_travel_m')}
         result['ms'] = dict(image.get('ms') or {}, rest=round((monotonic() - t_wall) * 1000))
@@ -3355,6 +3567,23 @@ def main():
             call_enable(True)
             enabled = True
         policy.begin(monotonic())
+
+        def check_failed(error):
+            """Stop, log, go on with the next view; end the run only on CHECK_ERROR_MAX in a row."""
+            import traceback
+            now = monotonic()
+            errors = s.setdefault('check_errors', [])
+            errors[:] = [t for t in errors if now - t <= CHECK_ERROR_WINDOW_S] + [now]
+            record('check_error', error=repr(error), where=traceback.format_exc(limit=-3)[-600:],
+                   count=len(errors), resume=len(errors) < CHECK_ERROR_MAX)
+            with policy_lock:
+                if len(errors) >= CHECK_ERROR_MAX:
+                    policy._end('check_error')
+                else:
+                    policy.on_check_error(now)
+            if args.execute:
+                cmd_pub.publish(Twist())
+
         if args.continuous:
             def check_worker():
                 # OpenCV releases the GIL: the main loop keeps spinning and refreshing /cmd_vel.
@@ -3363,9 +3592,7 @@ def main():
                     try:
                         run_check()
                     except Exception as error:      # never leave the robot driving on a dead check
-                        record('check_error', error=repr(error))
-                        with policy_lock:
-                            policy._end('check_error')
+                        check_failed(error)
                     if s['last'] == before:
                         worker_stop.wait(.01)
             s['worker'] = threading.Thread(target=check_worker, daemon=True)
@@ -3380,7 +3607,10 @@ def main():
             if policy.command == 'stop' and not args.continuous:
                 # Not during a pulse: a check blocks ~0.3-0.6 s, longer than the driver's
                 # 0.3 s command timeout, so /cmd_vel must keep flowing while moving.
-                run_check()
+                try:
+                    run_check()
+                except Exception as error:
+                    check_failed(error)
                 # A check can take 2-3 s when the view is cluttered (the TurtleBot, 17:26-17:29
                 # runs ended status_stale / camera_stale). Take in what arrived meanwhile so
                 # the stale checks judge the sources, not the check's length.
@@ -3422,6 +3652,19 @@ def main():
                        floating_blobs=result.get('floating_blobs'), path_forward_m=result.get('path_forward_m'),
                        pose=s['pose'], pose_used=result.get('pose_used'), smear_dps=s.get('smear_dps'),
                        battery_v=(policy.status or {}).get('battery_voltage'))
+            if reason == 'short_room' and (command, reason) != s['decision']:
+                pu = (s.get('result') or {}).get('pose_used') or {}
+                if pu.get('x_m') is not None and pu.get('yaw_deg') is not None:
+                    t_sr = monotonic()
+                    rooms = s.setdefault('short_rooms', [])
+                    rooms[:] = [q for q in rooms if t_sr - q[0] <= SHORT_ROOM_WINDOW_S
+                                and math.hypot(q[1] - pu['x_m'], q[2] - pu['y_m']) <= SHORT_ROOM_NEAR_M]
+                    rooms.append((t_sr, pu['x_m'], pu['y_m']))
+                    if len(rooms) >= SHORT_ROOM_REPEATS:
+                        rooms.clear()
+                        s['room_mark'] = (pu['x_m'], pu['y_m'], math.radians(pu['yaw_deg']))
+                        record('short_room_repeat', times=SHORT_ROOM_REPEATS,
+                               pose=[pu['x_m'], pu['y_m'], pu['yaw_deg']])
             s['decision'] = (command, reason)
             now = monotonic()
             if now - last_report >= .5:
