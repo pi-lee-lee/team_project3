@@ -1,0 +1,13 @@
+-- 되돌리기. 두 단계로 나눠 쓴다.
+-- 1) 가장 가벼운 것: Nano 만 끈다(기록은 남는다). robotdb 에서 실행.
+--    UPDATE robot SET enabled = false WHERE code = 'jetbot-nano';
+-- 2) 넣은 것을 지운다. 그 사이 작업·사진 기록이 이 지점·로봇을 가리키면 지우지 말고 1) 과 지점 끄기만 쓴다.
+--    inspectiondb:
+--      UPDATE inspection_point SET active = false WHERE code IN ('OLD-M26','OLD-M27','OLD-M28','OLD-M29','OLD-M30');
+--      DELETE FROM inspection_point p WHERE p.code IN ('OLD-M26','OLD-M27','OLD-M28','OLD-M29','OLD-M30')
+--        AND NOT EXISTS (SELECT 1 FROM observation o WHERE o.point_id = p.point_id)
+--        AND NOT EXISTS (SELECT 1 FROM task_point t WHERE t.point_id = p.point_id);
+--    robotdb:
+--      DELETE FROM robot r WHERE r.code = 'jetbot-nano'
+--        AND NOT EXISTS (SELECT 1 FROM mission m WHERE m.robot_id = r.robot_id);
+SELECT 'rollback steps are comments: copy the one you need' AS note;

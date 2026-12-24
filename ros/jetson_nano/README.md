@@ -42,3 +42,7 @@ PYTHONPATH=src/jetbot_stereo:scripts python3 -m pytest -q tests
 ```
 
 원본 개발 저장소: jetbot-mini-ros2-stereo (여기는 실행에 필요한 부분만 복사).
+
+## 통합 웹에 넣기
+
+`integration/README.md`: 넣으면 바뀌는 것, 백업, 넣는 순서(SQL 두 개), 되돌리기.
