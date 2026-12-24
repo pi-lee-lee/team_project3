@@ -5,7 +5,7 @@ import type { RobotStatus } from '../../api/types';
 import { STATUS_LABEL, ago, fmtTime, useApi, usePoll } from '../../util';
 import { Icon } from '../../Icon';
 import { drawZone, mapGeo } from '../../mapGeo';
-import { drawRobot } from '../user/Monitor';
+import { drawAnyRobot, useOtherRobots } from '../user/Monitor';
 import { EVENT_LABEL, eventText } from '../user/inspectionText';
 import { INCIDENT_STATE, INCIDENT_TYPE, LAUNCH_MODE, checkText } from '../user/scenarioText';
 import { ALERT_GROUPS, POINT_STATE_TEXT, fmtDur, pointState, type Alert, type DashData, type Ref } from './data';
@@ -127,6 +127,9 @@ function RobotMap({ d, open }: PanelProps) {
   const showControl = settings.data?.['display.control_direction'] === true;
   // 금지구역(관리자가 관제 화면에서 그린 것): 붉은 빗금 상자로 보여 준다
   const zones = usePoll(() => (d.robotId ? api.zones(d.robotId).catch(() => []) : Promise.resolve([])), 3000, [d.robotId]);
+  // 같은 지도의 다른 로봇: 위치와 계획 경로(보라 점선)
+  const others = useOtherRobots(d.robotId ?? -1, map);
+  const myCode = d.robots.find(r => r.robotId === d.robotId)?.code;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
@@ -163,6 +166,15 @@ function RobotMap({ d, open }: PanelProps) {
       g.stroke();
       g.setLineDash([]);
     }
+    for (const o of others.data ?? []) {
+      if ((o.path?.length ?? 0) < 2) continue;
+      g.strokeStyle = '#af52de'; g.lineWidth = 3; g.lineJoin = 'round'; g.lineCap = 'round';
+      g.setLineDash([0.1, 7]);
+      g.beginPath();
+      o.path.forEach(([x, y], i) => (i ? g.lineTo(geo.toPx(x), geo.toPy(y)) : g.moveTo(geo.toPx(x), geo.toPy(y))));
+      g.stroke();
+      g.setLineDash([]);
+    }
     // 제어기 방향: 지금 속도 명령을 3초 유지했을 때 갈 호(주황 실선) + 화살촉. 점선(A* 경로)과 어긋난 만큼이 제어기의 판단이다
     const ct = showControl ? v?.control?.traj : null;
     if (ct && ct.length > 1) {
@@ -180,8 +192,14 @@ function RobotMap({ d, open }: PanelProps) {
         g.closePath(); g.fill();
       }
     }
-    if (v?.pose) drawRobot(g, geo.toPx(v.pose.x), geo.toPy(v.pose.y), v.pose.yaw, geo.scale / m.resolution);
-  }, [m, img, d.view, geo?.scale, showControl, zones.data]); // eslint-disable-line react-hooks/exhaustive-deps
+    for (const o of others.data ?? []) {
+      drawAnyRobot(g, o.code, geo.toPx(o.pose.x), geo.toPy(o.pose.y), o.pose.yaw, geo.scale / m.resolution, true);
+      g.font = '600 12px system-ui, sans-serif'; g.textAlign = 'center';
+      g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.fillStyle = '#1c1c1e';
+      g.strokeText(o.name, geo.toPx(o.pose.x), geo.toPy(o.pose.y) - 22); g.fillText(o.name, geo.toPx(o.pose.x), geo.toPy(o.pose.y) - 22);
+    }
+    if (v?.pose) drawAnyRobot(g, myCode, geo.toPx(v.pose.x), geo.toPy(v.pose.y), v.pose.yaw, geo.scale / m.resolution);
+  }, [m, img, d.view, geo?.scale, showControl, zones.data, others.data, myCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="dz-map" ref={box}>
@@ -216,6 +234,7 @@ function RobotMap({ d, open }: PanelProps) {
       <div className="dz-legend">
         {(['ok', 'wait', 'warn', 'bad', 'none'] as const).map((s) => <span key={s}><Dot tone={`pt-${s}`} />{POINT_STATE_TEXT[s]}</span>)}
         <span style={{ color: '#0a84ff' }}>┄ 계획 경로(A*)</span>
+        {!!others.data?.length && <span style={{ color: '#af52de' }}>┄ 다른 로봇 경로</span>}
         {!!zones.data?.length && <span style={{ color: '#ff3b30' }}>▨ 금지구역</span>}
         {showControl && <span style={{ color: '#ff9500' }}>━▶ 제어기 방향</span>}
       </div>

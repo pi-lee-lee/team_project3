@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { KeepoutZone, MapInfo, MapView, Point, RobotStatus } from '../../api/types';
+import type { KeepoutZone, MapInfo, MapView, Point, RobotStatus, RobotSummary } from '../../api/types';
 import { ErrorBox, useAction, useApi, useAuth, usePoll } from '../../util';
 import { Icon } from '../../Icon';
 import { Page, Picker, Segmented } from '../../ui';
@@ -227,6 +227,68 @@ const WAFFLE = {
   camera: { x: 0.078, y: 0, w: 0.015, h: 0.03 },                       // Raspberry Pi 카메라
 };
 
+/** 스테레오로 개조한 JetBot Mini 를 위에서 본 모양(원점 = 바퀴 축 가운데, +x = 앞).
+ *  초록 섀시와 노란 바퀴, 검은 상판 위 보조배터리, 앞쪽 가로 브래킷의 카메라 두 대(기선 0.10 m). */
+function drawJetbot(g: CanvasRenderingContext2D, cx: number, cy: number, yaw: number, ppm: number, fill: string) {
+  g.save();
+  g.translate(cx, cy);
+  g.rotate(-yaw);
+  g.scale(ppm, -ppm);
+  const px = 1 / ppm;
+  const box = (x0: number, x1: number, h: number, r: number) => { g.beginPath(); g.roundRect(x0, -h, x1 - x0, 2 * h, r); };
+  // 섀시(초록) + 식별용 테두리
+  g.fillStyle = '#1faa4b'; g.strokeStyle = fill; g.lineWidth = 2 * px;
+  box(-0.135, 0.035, 0.062, 0.03); g.fill(); g.stroke();
+  // 바퀴: 검은 타이어, 노란 휠
+  [0.077, -0.077].forEach((y) => {
+    g.fillStyle = '#1c1c1e'; g.beginPath(); g.roundRect(-0.033, y - 0.011, 0.066, 0.022, 0.006); g.fill();
+    g.fillStyle = '#ffd60a'; g.beginPath(); g.roundRect(-0.018, y - 0.005, 0.036, 0.01, 0.003); g.fill();
+  });
+  // 뒤 캐스터
+  g.fillStyle = 'rgba(255, 255, 255, 0.7)'; g.beginPath(); g.arc(-0.115, 0, 0.01, 0, Math.PI * 2); g.fill();
+  // 검은 상판, 보조배터리
+  g.fillStyle = '#2c2c2e'; box(-0.105, 0.03, 0.055, 0.008); g.fill();
+  g.fillStyle = '#3a4250'; g.strokeStyle = 'rgba(255, 255, 255, 0.35)'; g.lineWidth = 1 * px;
+  box(-0.08, 0.005, 0.04, 0.01); g.fill(); g.stroke();
+  // 스테레오 브래킷(검정 가로 막대)과 카메라 두 대
+  g.fillStyle = '#111'; g.beginPath(); g.rect(0.03, -0.08, 0.018, 0.16); g.fill();
+  [0.05, -0.05].forEach((y) => {
+    g.fillStyle = '#24452f'; g.beginPath(); g.rect(0.044, y - 0.016, 0.008, 0.032); g.fill();
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(0.055, y, 0.007, 0, Math.PI * 2); g.fill();
+  });
+  // 앞 방향 표시
+  g.strokeStyle = '#fff'; g.lineWidth = 1.5 * px; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(-0.055, 0.025); g.lineTo(-0.025, 0); g.lineTo(-0.055, -0.025); g.stroke();
+  g.restore();
+}
+
+/** 로봇 종류(code)에 맞는 모양. 같은 지도의 다른 로봇은 흐린 색으로 그린다. */
+export function drawAnyRobot(g: CanvasRenderingContext2D, code: string | undefined, cx: number, cy: number, yaw: number,
+  ppm: number, other = false) {
+  if (code?.startsWith('jetbot')) {
+    drawJetbot(g, cx, cy, yaw, ppm, other ? 'rgba(255, 149, 0, 0.75)' : 'rgba(255, 149, 0, 0.95)');
+  } else {
+    g.save();
+    if (other) g.globalAlpha = 0.6;
+    drawRobot(g, cx, cy, yaw, ppm);
+    g.restore();
+  }
+}
+
+/** 같은 지도에 있는 다른 로봇들의 위치(1초마다). 위치가 없는(꺼진) 로봇은 빠진다. */
+export function useOtherRobots(robotId: number, map: string | null | undefined) {
+  const api = useApi();
+  const robots = usePoll<RobotSummary[]>(() => api.robots(), 10000);
+  const others = (robots.data ?? []).filter((r) => r.enabled && r.robotId !== robotId && map && r.map === map);
+  const key = others.map((r) => r.robotId).join(',');
+  type Other = { code: string; name: string; pose: Pose; path: [number, number][] };
+  return usePoll<Other[]>(async () => {
+    const views = await Promise.all(others.map((r) => api.mapView(r.robotId)
+      .then((v) => (v?.pose ? { code: r.code, name: r.name, pose: v.pose as Pose, path: (v.path ?? []) as [number, number][] } : null)).catch(() => null)));
+    return views.filter((v): v is Other => v !== null);
+  }, 1000, [key]);
+}
+
 export function drawRobot(g: CanvasRenderingContext2D, cx: number, cy: number, yaw: number, ppm: number) {
   const W = WAFFLE;
   g.save();
@@ -261,6 +323,13 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
   const info = usePoll<MapInfo | null>(() => api.mapInfo(robotId).catch(() => null), 10000, [robotId]);
   // 로봇 위치 토픽(/inspection/map_pose)이 5Hz 이므로 같은 주기로 받는다. 사이 프레임은 아래에서 보간해 그린다.
   const view = usePoll<MapView | null>(() => api.mapView(robotId), POSE_MS, [robotId]);
+  const robotList = usePoll<RobotSummary[]>(() => api.robots(), 0);
+  const myCode = robotList.data?.find((r) => r.robotId === robotId)?.code;
+  const others = useOtherRobots(robotId, map ?? robotList.data?.find((r) => r.robotId === robotId)?.map);
+  const othersRef = useRef(others.data);
+  othersRef.current = others.data;
+  const myCodeRef = useRef(myCode);
+  myCodeRef.current = myCode;
   const robotLayer = useRef<HTMLCanvasElement>(null);
   const anim = useRef<{ from: Pose | null; to: Pose | null; t0: number }>({ from: null, to: null, t0: 0 });
   const shown = useRef<Pose | null>(null);
@@ -437,9 +506,24 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
         dy = Math.atan2(Math.sin(dy), Math.cos(dy));        // -180°↔180° 경계에서 반대로 돌지 않게
         const p = { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, yaw: from.yaw + dy * k };
         shown.current = p;
-        drawRobot(g, toPx(p.x), toPy(p.y), p.yaw, cssScale / m.resolution);
+        drawAnyRobot(g, myCodeRef.current, toPx(p.x), toPy(p.y), p.yaw, cssScale / m.resolution);
       } else {
         shown.current = null;
+      }
+      for (const o of othersRef.current ?? []) {          // 같은 지도의 다른 로봇의 계획 경로: 보라 점선
+        if ((o.path?.length ?? 0) < 2) continue;
+        g.strokeStyle = '#af52de'; g.lineWidth = 2.5; g.lineJoin = 'round'; g.lineCap = 'round';
+        g.setLineDash([0.1, 6]);
+        g.beginPath();
+        o.path.forEach(([x, y], i) => (i ? g.lineTo(toPx(x), toPy(y)) : g.moveTo(toPx(x), toPy(y))));
+        g.stroke();
+        g.setLineDash([]);
+      }
+      for (const o of othersRef.current ?? []) {          // 같은 지도의 다른 로봇
+        drawAnyRobot(g, o.code, toPx(o.pose.x), toPy(o.pose.y), o.pose.yaw, cssScale / m.resolution, true);
+        g.font = '600 12px system-ui, sans-serif'; g.textAlign = 'center';
+        g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.fillStyle = '#1c1c1e';
+        g.strokeText(o.name, toPx(o.pose.x), toPy(o.pose.y) - 22); g.fillText(o.name, toPx(o.pose.x), toPy(o.pose.y) - 22);
       }
       raf = requestAnimationFrame(frame);
     };
@@ -513,7 +597,7 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
   });
 
   const mg = view.data?.manualGoal;
-  const goalText: Record<string, string> = { SENT: '전송됨', ACTIVE: '이동 중', SUCCEEDED: '도착', ABORTED: '실패', CANCELED: '취소됨' };
+  const goalText: Record<string, string> = { HELD: '대기(다른 로봇 경로와 겹침)', SENT: '전송됨', ACTIVE: '이동 중', SUCCEEDED: '도착', ABORTED: '실패', CANCELED: '취소됨' };
   return (
     <div className="map-view">
       {!m && <div className="novideo map-empty">지도를 기다리는 중… (로봇의 지도 서버·SLAM 이 실행 중이어야 합니다)</div>}
@@ -524,7 +608,7 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
         <canvas ref={robotLayer} className="robot-layer" aria-hidden />
       </div>
       <div className="map-legend small">
-        <span><i className="lg robot" /> 로봇</span><span><i className="lg path" /> 계획 경로(A*)</span>{showControl && <span><i className="lg control" /> 제어기 방향</span>}
+        <span><i className="lg robot" /> 로봇</span><span><i className="lg path" /> 계획 경로(A*)</span><span><i className="lg path other" /> 다른 로봇 경로</span>{showControl && <span><i className="lg control" /> 제어기 방향</span>}
         <span><i className="lg scan" /> 라이다</span><span><i className="lg point" /> 점검 지점</span><span><i className="lg goal" /> 목적지·방향</span>
         {(canZone || !!zones.data?.length) && <span><i className="lg zone" /> 금지구역</span>}
         {view.data?.pose ? <span className="muted">위치 x {view.data.pose.x.toFixed(2)} · y {view.data.pose.y.toFixed(2)} · θ {(view.data.pose.yaw * 180 / Math.PI).toFixed(0)}°</span>
@@ -571,7 +655,7 @@ function MapPanel({ map, robotId, iHold, navReady }: { map?: string | null; robo
           </>
         ) : <span className="muted small">지도를 눌러 목적지를 고르고, 누른 채 끌면 도착했을 때 바라볼 방향을 정합니다</span>}
         {mg && <span className="small">지도 이동: <b>{goalText[mg.state] ?? mg.state}</b>{mg.reason ? ` · ${mg.reason}` : ''}</span>}
-        {mg && ['SENT', 'ACTIVE'].includes(mg.state) && <button onClick={() => act.run(() => api.cancelGoTo(robotId))}>이동 취소</button>}
+        {mg && ['HELD', 'SENT', 'ACTIVE'].includes(mg.state) && <button onClick={() => act.run(() => api.cancelGoTo(robotId))}>이동 취소</button>}
       </div>
       <ErrorBox msg={act.error} />
     </div>
