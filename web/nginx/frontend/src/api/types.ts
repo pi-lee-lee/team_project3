@@ -40,6 +40,7 @@ export interface Pose { x: number; y: number; yaw: number }
 export interface ControlLease { kind: 'USER' | 'MISSION'; userId: number; login: string; since: string }
 
 export interface RobotSummary {
+  estop: { by: string; at: string; sent: boolean } | null;
   map: string | null;
   physical: boolean;
   robotId: number;
@@ -489,6 +490,7 @@ export interface Api {
   acquireControl(id: number): Promise<ControlLease>;
   releaseControl(id: number): Promise<void>;
   estop(id: number): Promise<void>;
+  releaseEstop(id: number): Promise<void>;
   adminRobots(): Promise<RobotSummary[]>;
   saveRobot(r: { robotId?: number; code?: string; name: string; adapterType: string; config: unknown; enabled: boolean }): Promise<RobotSummary>;
   revokeControl(id: number): Promise<void>;

@@ -41,6 +41,7 @@ public class ActuatorService {
 
     private final RobotRepository repo;
     private final RobotRegistry registry;
+    private final EstopService estops;
     private final MissionService missions;
     private final ObjectMapper om = new ObjectMapper();
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
@@ -51,7 +52,8 @@ public class ActuatorService {
         return t;
     });
 
-    public ActuatorService(RobotRepository repo, RobotRegistry registry, MissionService missions) {
+    public ActuatorService(RobotRepository repo, RobotRegistry registry, MissionService missions, EstopService estops) {
+        this.estops = estops;
         this.repo = repo;
         this.registry = registry;
         this.missions = missions;
@@ -59,13 +61,16 @@ public class ActuatorService {
         sched.scheduleWithFixedDelay(this::watch, 2, 2, TimeUnit.SECONDS);
     }
 
-    public Map<String, Object> actuate(long robotId, String commandId, String kind, int count, String params) {
+    public Map<String, Object> actuate(long robotId, Long missionId, String commandId, String kind, int count, String params) {
         if (commandId == null || commandId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "commandId 가 필요합니다");
         }
         AtomicLong stops = stopCounts.computeIfAbsent(robotId, ignored -> new AtomicLong());
         long stopCount = stops.get();
-        Long missionId = missions.activeMissionId(robotId);
+        estops.check(robotId);
+        if (missionId != null && !missions.isHoldingMission(robotId, missionId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "NOT_READY: 해당 출동 작업이 투척 위치에서 대기 중이 아닙니다");
+        }
         var old = repo.actuatorCommand(commandId).orElse(null);
         if (old != null) {
             return Map.of("accepted", true, "duplicate", true, "state", old.get("state"));
@@ -92,7 +97,7 @@ public class ActuatorService {
         try {
             boolean ended = missionEnded(p);
             // DB 등록 중에는 pending에 없어 정지 표시를 놓칠 수 있다.
-            if (stops.get() != stopCount) {
+            if (stops.get() != stopCount || estops.stopped(robotId)) {
                 p.phase().compareAndSet(Phase.WAITING, Phase.ESTOP);
             }
             if (ended && p.phase().compareAndSet(Phase.WAITING, Phase.FINISHED)) {
@@ -148,7 +153,7 @@ public class ActuatorService {
     }
 
     private boolean missionEnded(Pending p) {
-        return p.missionId() != null && !missions.isMissionRunning(p.robotId(), p.missionId());
+        return p.missionId() != null && !missions.isHoldingMission(p.robotId(), p.missionId());
     }
 
     private void watch() {
@@ -157,6 +162,7 @@ public class ActuatorService {
             try {
                 // 첫 전송과 미전송 실패 처리는 actuate가 맡는다.
                 if (!p.firstAttemptDone().get()) continue;
+                if (estops.stopped(p.robotId())) p.phase().compareAndSet(Phase.WAITING, Phase.ESTOP);
                 Phase phase = p.phase().get();
                 if (phase == Phase.FINISHED) continue;
                 if (phase == Phase.ESTOP) {
@@ -174,7 +180,7 @@ public class ActuatorService {
                     if (registry.adapterOrNull(p.robotId()) != p.adapter()) {
                         failIfUnchanged(p, Phase.WAITING, "NOT_READY",
                                 "로봇 연결 설정이 바뀌어 재전송을 멈췄습니다. 이미 던졌을 수 있으니 현장을 확인하세요.");
-                    } else if (p.phase().get() == Phase.WAITING) {
+                    } else if (!estops.stopped(p.robotId()) && p.phase().get() == Phase.WAITING) {
                         p.adapter().actuate(p.commandId(), p.kind(), p.count(), p.params());
                     }
                 }

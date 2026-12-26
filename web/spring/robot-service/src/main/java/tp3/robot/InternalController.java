@@ -1,6 +1,8 @@
 package tp3.robot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -90,10 +92,14 @@ public class InternalController {
         return out;
     }
 
-    /** 투척 명령. body: {"commandId", "kind": "LAUNCH", "count": 1, "params": {}} — 결과는 미션의 사건 기록으로 간다. */
+    /** 투척 명령. body: {"missionId", "commandId", "kind": "LAUNCH", "count": 1, "params": {}} — 결과는 미션의 사건 기록으로 간다. */
     @PostMapping("/robots/{id}/actuate")
     public Map<String, Object> actuate(@PathVariable long id, @RequestBody JsonNode body) {
-        return actuators.actuate(id, body.path("commandId").asText(), body.path("kind").asText("LAUNCH"),
+        JsonNode missionId = body.path("missionId");
+        if (!missionId.isIntegralNumber() || !missionId.canConvertToLong()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "출동 작업 번호(missionId)가 필요합니다");
+        }
+        return actuators.actuate(id, missionId.longValue(), body.path("commandId").asText(), body.path("kind").asText("LAUNCH"),
                 Math.max(1, body.path("count").asInt(1)), body.path("params").isObject() ? body.path("params").toString() : "{}");
     }
 

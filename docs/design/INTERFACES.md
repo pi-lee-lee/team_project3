@@ -320,7 +320,7 @@ class Checker(Protocol):
 
 | 호출 | 요청 → 응답 | 뜻 |
 | --- | --- | --- |
-| `POST /internal/robots/{id}/actuate` | `{"commandId", "kind": "LAUNCH", "count", "params"}` → `{"accepted": true}` 또는 409(`NOT_READY` 등) | 투척 명령. 결과는 사건 기록으로 온다(S3) |
+| `POST /internal/robots/{id}/actuate` | `{"missionId", "commandId", "kind": "LAUNCH", "count", "params"}` → `{"accepted": true}` | `missionId`는 사건의 `task_id`(누락 시 400). 해당 로봇에서 취소·종료 요청 없이 `HOLDING` 중인 출동만 허용(불일치 시 409 `NOT_READY`). 투척 보정은 별도로 미션 없이 실행한다 |
 | `GET /internal/robots/{id}/snapshot` | → JPEG + 헤더 `X-Pose`(x, y, yaw), `X-Camera`(카메라 정보 JSON) | 지금 사진과 그 순간의 위치 |
 | `POST /internal/robots/{id}/standoff` | `{"targetX", "targetY", "rangeM", "toleranceM", "max": 8}` → `{"candidates": [{"x", "y", "yaw", "distanceFromRobot"}]}` | 투척 위치 후보. 지도를 가진 robot-service 가 계산한다: 대상에서 사거리만큼 떨어지고, 빈 칸이며, 대상과의 사이에 벽이 없는 자세들. 가까운 순 |
 | `POST /internal/missions/{id}/finish` | `{"result": "COMPLETED" \| "FAILED", "reason"}` | `HOLDING` 중인 출동 미션을 끝낸다(제어권 반납) |
@@ -434,7 +434,12 @@ inspection-service 는 결과를 저장하고(D2), 등급에 따라 경고를 �
 | --- | --- |
 | `GET /api/dashboard/overview` | `alerts` 를 경고 표에서 읽는다(모양은 지금 그대로). `incidents`(열린 사건), `launchMode`, 지점별 `grade` 추가 |
 | `GET /api/robots` · `/status` | `kind`, `poseQuality`, `docked`, `launcher`(`ready` · `remaining`), `lastClosureError` 추가 |
+| `GET /api/robots` · `/api/robots/{id}/status` · 내부 로봇 목록과 상세 | `estop`은 정지를 누른 사람·시각·전송 여부 `{"by", "at", "sent"}` 또는 `null`. `sent`는 마지막 `stop()` 전송이 성공했으면 `true`이고, 처음과 재시작 직후, 전송 실패(연결 끊김 등) 때는 `false`다. 실제 정지 여부를 뜻하지 않는다 |
+| `POST /api/robots/{id}/estop` | 즉시 정지 표시 후 재전송 중단과 정지 명령을 시도한다. 전송 실패 시 오류로 답해도 정지를 유지한다. 첫 전송 뒤에는 성공 여부와 관계없이 해제할 때까지 1초마다 다시 보낸다(다시 연결된 직후 등 로봇이 못 받는 경우 대비). 정지 상태로 재시작해도 같다 |
+| `POST /api/robots/{id}/estop/release` | 조종 가능 역할만 해제(대시보드 제외). 이미 해제됐어도 성공. `sent`가 `false`면 409, DB 삭제 실패 시 503으로 정지를 유지한다. 동시에 들어온 새 정지가 우선한다 |
 | `POST · PUT /api/admin/robots` | `config` 에 2.4 의 항목 |
+
+정지 중에는 새 점검·주행·회전·제어권 획득·투척을 거절한다(HTTP 409). 방향키 조종도 막는다. 취소·종료·제어권 반납·촬영·조회는 가능하다. 예약 점검은 대기열에 남고, 순찰 이어 가기는 기존 30분 이내에 해제되면 다시 시도한다.
 
 **게이트웨이 규칙에 더할 줄** (`application.yml`, 위에서부터 맞는 규칙)
 
@@ -610,6 +615,10 @@ CREATE TABLE actuator_command (                     -- 투척 명령: 한 번만
 );
 ```
 
+### robot-service (Flyway V7)
+
+`robot_estop`은 로봇별 마지막 정지 한 건(`robot_id` 기본 키, `stopped_by`, `stopped_at`)을 해제할 때까지 보관한다. 시작할 때 읽지 못하면 서비스를 시작하지 않는다. 저장 실패 시 메모리 정지를 유지하고 저장을 다시 시도한다.
+
 로봇 종류(`kind`)는 `robot.config` 에 둔다(표 변경 없음). analysis-service 는 표 변경이 없다(규칙은 inspection-service 가 갖는다).
 
 ---
@@ -629,8 +638,9 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 자
 | 전이 | 누가 | 조건 · 하는 일 |
 | --- | --- | --- |
 | → `DETECTED` | 감지 보고(S3) | 등급이 비상일 때만 사건을 만든다. 열린 사건이 `incident.merge_radius_m` 안에 있으면 새로 만들지 않고 그 사건에 붙인다. 경고 `FIRE_DETECTED` 를 연다 |
-| `DETECTED` → `DISPATCHED` | 서버(자동) | 대응 로봇 고르기(설정된 로봇 또는 한가한 `INSPECTOR` 중 가까운 것) → 점검 중이면 그 작업 취소 요청 → 투척 위치 후보 받기(S2 standoff) → 출동 미션(`RESPONSE`) |
+| `DETECTED` → `DISPATCHED` | 서버(자동) | 대응 로봇 고르기 → 정지 중이면 `ESTOP_HELD`를 한 번 기록하고 같은 로봇의 해제(`ESTOP_RELEASED`)까지 대기(출동 제한 120초에서 제외) → 점검 중이면 그 작업 취소 요청 → 투척 위치 후보 받기(S2 standoff) → 출동 미션(`RESPONSE`) |
 | `DISPATCHED` → `ARRIVED` | 로봇 보고 `HOLDING` | `BLOCKED_NO_PATH` 면 다음 후보로 다시 보낸다. 후보가 없으면 `FAILED` |
+| `ARRIVED` · `AWAITING_APPROVAL` → `FAILED` | 서버 | 출동 작업이 끝났으면 재판독·오탐 처리·승인 알림보다 먼저 실패 처리한다. 끝난 작업의 승인은 409로 거절한다 |
 | `ARRIVED` → 재판독 | 서버 | 사진 받기(S2 snapshot) → 즉시 판독(C2, `THERMAL`). 안 보이면 `launch.search_steps` 번까지 다시 본다. **열원은 보이는데 조준 범위 밖이면**(로봇의 도착 방향 허용 오차 8.6° 가 조준 범위보다 크다) 그 각도만큼 제자리에서 돌리고(`POST /internal/missions/{id}/aim`, 오도메트리로 확인하며 회전) 다시 본다 — 최대 3번 |
 | 재판독 → `LAUNCHING` | 서버 | **모드 `AUTO`**: 재판독이 비상이고, 사진으로 확인한 조준 오차가 `launch.aim_tolerance_deg` 안이면 투척 명령(S2 actuate). 실물 · 모의 · 시뮬레이션 모두 같은 조건이다. 정상은 오탐으로 닫고, 그 밖에 조건을 못 채우면 `AWAITING_APPROVAL` 로 넘긴다 |
 | 재판독 → `AWAITING_APPROVAL` | 서버 | `APPROVAL` 모드이거나 `AUTO`에서 승인이 필요하면 재판독 결과와 사진을 붙여 승인 요청. `launch.approval_remind_sec` 마다 다시 알린다 |

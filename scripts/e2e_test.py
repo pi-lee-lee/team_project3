@@ -380,6 +380,7 @@ def main():
     s, rv = admin.post(f'/api/admin/robots/{rid}/revoke-control')
     check(s == 200 and rv['revoked'], '관리자 제어권 회수')
     check(user.post(f'/api/robots/{rid}/estop')[0] == 200, '비상 정지')
+    check(user.post(f'/api/robots/{rid}/estop/release')[0] == 200, '비상 정지 해제')
 
     print('11. 세션 강제 종료·감사 로그 (A1·A5)')
     check(admin.post(f"/api/admin/users/{u['userId']}/revoke-sessions")[0] == 200, '세션 강제 종료')

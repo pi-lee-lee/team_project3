@@ -1,4 +1,5 @@
 import { useParams } from 'react-router-dom';
+import { EstopNotice } from '../../EstopNotice';
 import { ErrorBox, useAction, useApi, usePoll } from '../../util';
 import { Empty, Group, Page, Row } from '../../ui';
 import { Capabilities } from '../user/Monitor';
@@ -27,6 +28,7 @@ export default function RobotDetail() {
     <Page title={r.code} sub={r.name} width="narrow" back={back}>
       <ErrorBox msg={act.error || robots.error} />
 
+      <EstopNotice robot={r} reload={robots.reload} />
       <Group header="상태">
         <Row title="연결" detail={<span className={r.connected ? 'ok' : 'bad'}>{r.connected ? '연결됨' : '연결 안 됨'}</span>} />
         <Row title="지도" detail={r.map || '미지정'} />
@@ -59,7 +61,7 @@ export default function RobotDetail() {
 
       {r.enabled && (
         <Group>
-          <Row destructive title="비상 정지" onClick={() => { if (!act.busy) run(() => api.estop(r.robotId)); }} />
+          <Row destructive title="비상 정지" onClick={() => { act.run(async () => { try { await api.estop(r.robotId); } finally { await robots.reload(); } }); }} />
         </Group>
       )}
     </Page>

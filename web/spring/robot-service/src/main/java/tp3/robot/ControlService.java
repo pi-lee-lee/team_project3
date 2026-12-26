@@ -27,8 +27,10 @@ public class ControlService {
     private static final long IDLE_MS = 120_000;
     private final Map<Long, Lease> leases = new ConcurrentHashMap<>();
     private final RobotRegistry registry;
+    private final EstopService estops;
 
-    public ControlService(RobotRegistry registry) {
+    public ControlService(RobotRegistry registry, EstopService estops) {
+        this.estops = estops;
         this.registry = registry;
     }
 
@@ -37,6 +39,7 @@ public class ControlService {
     }
 
     public synchronized Lease acquire(long robotId, CurrentUser u) {
+        estops.check(robotId);
         registry.adapter(robotId);
         Lease cur = leases.get(robotId);
         if (cur != null && "MISSION".equals(cur.kind())) {
@@ -96,7 +99,8 @@ public class ControlService {
     public void touch(long robotId, long userId) {
         Lease cur = leases.get(robotId);
         if (cur != null && "USER".equals(cur.kind()) && cur.userId() == userId) {
-            leases.put(robotId, new Lease(cur.kind(), cur.userId(), cur.login(), cur.since(), System.currentTimeMillis()));
+            // 전송 직후 비상 정지로 회수한 제어권을 되살리지 않는다.
+            leases.replace(robotId, cur, new Lease(cur.kind(), cur.userId(), cur.login(), cur.since(), System.currentTimeMillis()));
         }
     }
 

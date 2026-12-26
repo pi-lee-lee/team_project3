@@ -32,11 +32,13 @@ public class TeleopHandler extends TextWebSocketHandler {
 
     private final ControlService control;
     private final RobotRegistry registry;
+    private final EstopService estops;
     private final MissionService missions;
     private final ObjectMapper om = new ObjectMapper();
     private final Map<String, Ctx> sessions = new ConcurrentHashMap<>();
 
-    public TeleopHandler(ControlService control, RobotRegistry registry, MissionService missions) {
+    public TeleopHandler(ControlService control, RobotRegistry registry, MissionService missions, EstopService estops) {
+        this.estops = estops;
         this.control = control;
         this.registry = registry;
         this.missions = missions;
@@ -62,6 +64,10 @@ public class TeleopHandler extends TextWebSocketHandler {
         if (c == null) {
             return;
         }
+        if (estops.stopped(c.robotId())) {
+            s.sendMessage(new TextMessage(om.writeValueAsString(Map.of("type", "error", "message", EstopService.MESSAGE))));
+            return;
+        }
         if (!control.isHolder(c.robotId(), c.userId())) {
             s.sendMessage(new TextMessage("{\"type\":\"error\",\"message\":\"제어권이 없습니다\"}"));
             return;
@@ -73,7 +79,13 @@ public class TeleopHandler extends TextWebSocketHandler {
             if (lin != 0 || ang != 0) {
                 missions.cancelManual(c.robotId());   // 직접 조종하면 지도 이동 목적지는 취소
             }
-            registry.adapter(c.robotId()).teleop(lin, ang);
+            var adapter = registry.adapter(c.robotId());
+            if (estops.stopped(c.robotId()) || !control.isHolder(c.robotId(), c.userId())) return;
+            adapter.teleop(lin, ang);
+            if (estops.stopped(c.robotId()) || !control.isHolder(c.robotId(), c.userId())) {
+                adapter.teleop(0, 0);
+                return;
+            }
             c.last()[0] = System.currentTimeMillis();
             c.moving()[0] = lin != 0 || ang != 0;
             control.touch(c.robotId(), c.userId());

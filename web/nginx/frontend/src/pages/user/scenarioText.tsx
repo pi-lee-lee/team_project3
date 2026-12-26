@@ -75,6 +75,7 @@ export function IncidentSteps({ incident, className = 'inc-steps' }: { incident:
 }
 
 export const INCIDENT_EVENT: Record<string, string> = {
+  ESTOP_HELD: '비상 정지 해제 대기', ESTOP_RELEASED: '비상 정지 해제',
   DETECTED: '감지', DETECTION_REPEATED: '같은 자리 다시 감지', REOPENED: '닫은 뒤에도 감지 계속 · 다시 엶', REOPENED_AS: '새 사건으로 다시 열림', PREEMPTED: '점검 작업을 멈춤', DISPATCHED: '출동',
   ARRIVED: '투척 위치 도착', RECHECKED: '도착 후 재판독', APPROVAL_REQUESTED: '투척 승인 요청', APPROVAL_REMINDER: '승인 재알림',
   APPROVED: '투척 승인', LAUNCH_ORDERED: '투척 명령', LAUNCH_REJECTED: '투척 명령 거부됨', AIM_CORRECTED: '조준 보정(제자리 회전)', AIM_FAILED: '조준 보정 실패', LAUNCHED: '투척 완료', MONITORING: '열원이 남음 · 현장 감시 시작', MONITOR_CHECKED: '현장 감시 판독(등급 변화)', MONITOR_STOPPED: '현장 감시 끊김',

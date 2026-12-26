@@ -32,6 +32,7 @@ public class RobotController {
     private static final Logger log = LoggerFactory.getLogger(RobotController.class);
     private final RobotRepository repo;
     private final RobotRegistry registry;
+    private final EstopService estops;
     private final ControlService control;
     private final MissionService missions;
     private final ActuatorService actuators;
@@ -39,7 +40,8 @@ public class RobotController {
     private final ObjectMapper om = new ObjectMapper();
 
     public RobotController(RobotRepository repo, RobotRegistry registry, ControlService control, MissionService missions,
-                           KeepoutService keepout, ActuatorService actuators) {
+                           KeepoutService keepout, ActuatorService actuators, EstopService estops) {
+        this.estops = estops;
         this.actuators = actuators;
         this.keepout = keepout;
         this.repo = repo;
@@ -196,6 +198,8 @@ public class RobotController {
     /** 비상 정지는 모든 로그인 사용자가 쓸 수 있다. */
     @PostMapping({"/api/robots/{id}/estop", "/api/admin/robots/{id}/estop"})
     public Map<String, Object> estop(@PathVariable long id, HttpServletRequest req) {
+        String by = CurrentUser.from(req).login();
+        var stop = estops.mark(id, by);
         RuntimeException retryFailure = null;
         try {
             actuators.stopRetries(id);
@@ -203,11 +207,18 @@ public class RobotController {
             retryFailure = e;
         }
         try {
-            return missions.emergencyStop(id, CurrentUser.from(req).login());
+            return missions.emergencyStop(id, stop);
         } finally {
+            estops.complete(id, stop);
             // 중단 실패 로그도 주행 정지 시도 뒤에 남긴다.
             if (retryFailure != null) log.error("로봇 {} 재전송 중단 실패", id, retryFailure);
         }
+    }
+
+    @PostMapping("/api/robots/{id}/estop/release")
+    public Map<String, Object> releaseEstop(@PathVariable long id) {
+        estops.release(id);
+        return Map.of("stopped", false);
     }
 
     // ------------------------------------------------------------- 관리자
@@ -286,6 +297,7 @@ public class RobotController {
         m.put("name", r.name());
         m.put("adapterType", r.adapterType());
         m.put("enabled", r.enabled());
+        m.put("estop", estops.info(r.robotId()));
         RobotAdapter a = registry.adapterOrNull(r.robotId());
         m.put("connected", a != null && a.state().connected());
         var lease = control.holder(r.robotId());
