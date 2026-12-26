@@ -76,6 +76,7 @@ export function LaunchDialog({ canDismiss, onOpen }: {
             <div><span>화재 위치</span><b>({inc.x.toFixed(1)}, {inc.y.toFixed(1)})</b></div>
             <div><span>감지</span><b>{ago(inc.createdAt)}</b></div>
             {rc?.reason && <p>{rc.reason}</p>}
+            {rc?.aimed && rc.bearingDeg == null && <p className="orange">투척 방향을 사진으로 확인하지 못함 — 승인하면 지금 방향으로 던짐</p>}
             {inc.launchMode === 'AUTO' && <p className="orange">자동 투척 모드였지만 조건을 채우지 못해 승인으로 넘어왔습니다.</p>}
           </div>
         </div>

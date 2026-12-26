@@ -776,18 +776,29 @@ public class IncidentService {
             return;
         }
         boolean auto = "AUTO".equals(inc.get("launch_mode"));
-        if (auto && "EMERGENCY".equals(grade) && aimed) {
+        boolean directionConfirmed = res.get("bearingDeg") instanceof Number;
+        if (auto && "EMERGENCY".equals(grade) && aimed && directionConfirmed) {
             launch(id, "SYSTEM", "자동 투척: 재판독 비상 확인");
             return;
         }
         // 조준이 안 된 채로 승인을 묻게 되면 그 사실을 사유에 크게 남긴다(승인하면 지금 방향으로 던진다)
         String warn = !found ? "대상을 찾지 못함 — 조준 안 됨, 승인하면 지금 방향으로 던짐"
+                : !directionConfirmed ? "투척 방향을 사진으로 확인하지 못함 — 승인하면 지금 방향으로 던짐"
                 : !aimed ? String.format("조준 범위 밖(%.1f°) — 승인하면 지금 방향으로 던짐", ((Number) res.get("bearingDeg")).doubleValue())
                 : null;
-        String why = !auto ? (warn == null ? "승인 모드" : "주의: " + warn)
-                : !"EMERGENCY".equals(grade) ? "자동 투척 조건 미달: 재판독이 비상이 아님(" + RuleService.GRADE_KO.getOrDefault(grade, grade) + ")"
-                        + (warn == null ? "" : " · " + warn)
-                : "자동 투척 조건 미달: 대상이 조준 범위 밖" + (warn == null ? "" : " · " + warn);
+        String why;
+        if (!auto) {
+            why = warn == null ? "승인 모드" : "주의: " + warn;
+        } else {
+            List<String> reasons = new ArrayList<>();
+            if (!"EMERGENCY".equals(grade)) {
+                reasons.add("자동 투척 조건 미달: 재판독이 비상이 아님(" + RuleService.GRADE_KO.getOrDefault(grade, grade) + ")");
+            } else if (!aimed && found && directionConfirmed) {
+                reasons.add("자동 투척 조건 미달: 대상이 조준 범위 밖");
+            }
+            if (warn != null) reasons.add(warn);
+            why = String.join(" · ", reasons);
+        }
         state(id, "AWAITING_APPROVAL");
         event(id, "SYSTEM", "APPROVAL_REQUESTED", Map.of("reason", why), null);
         jdbc.sql("UPDATE alert SET detail = ?, state = 'OPEN', updated_at = now() WHERE dedup_key = ? AND state <> 'RESOLVED'")

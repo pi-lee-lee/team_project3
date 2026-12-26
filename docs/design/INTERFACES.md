@@ -621,8 +621,8 @@ CREATE TABLE actuator_command (                     -- 투척 명령: 한 번만
 ```
             ┌──────────────────────────── DISMISSED (오탐: 사람이 닫음 · 재판독이 정상)
             │
-DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비상 확인 ───────────────▶ LAUNCHING ─▶ LAUNCHED ─▶ RESOLVED
-                │                              ├─ APPROVAL ─▶ AWAITING_APPROVAL ─ 승인 ─▶ ┘            │
+DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 자동 투척 조건 충족 ───▶ LAUNCHING ─▶ LAUNCHED ─▶ RESOLVED
+                │                              ├─ 승인 필요 ▶ AWAITING_APPROVAL ─ 승인 ─▶ ┘            │
                 └─ 갈 수 없음 · 로봇 없음 ─▶ FAILED ◀── 투척 실패 ───────────────────────────────────────┘
 ```
 
@@ -632,8 +632,8 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | `DETECTED` → `DISPATCHED` | 서버(자동) | 대응 로봇 고르기(설정된 로봇 또는 한가한 `INSPECTOR` 중 가까운 것) → 점검 중이면 그 작업 취소 요청 → 투척 위치 후보 받기(S2 standoff) → 출동 미션(`RESPONSE`) |
 | `DISPATCHED` → `ARRIVED` | 로봇 보고 `HOLDING` | `BLOCKED_NO_PATH` 면 다음 후보로 다시 보낸다. 후보가 없으면 `FAILED` |
 | `ARRIVED` → 재판독 | 서버 | 사진 받기(S2 snapshot) → 즉시 판독(C2, `THERMAL`). 안 보이면 `launch.search_steps` 번까지 다시 본다. **열원은 보이는데 조준 범위 밖이면**(로봇의 도착 방향 허용 오차 8.6° 가 조준 범위보다 크다) 그 각도만큼 제자리에서 돌리고(`POST /internal/missions/{id}/aim`, 오도메트리로 확인하며 회전) 다시 본다 — 최대 3번 |
-| 재판독 → `LAUNCHING` | 서버 | **모드 `AUTO`**: 재판독 = 비상이고, 대상이 `launch.aim_tolerance_deg` 안에 있으면 투척 명령(S2 actuate). 조건을 못 채우면 `AWAITING_APPROVAL` 로 넘긴다 |
-| 재판독 → `AWAITING_APPROVAL` | 서버 | **모드 `APPROVAL`**: 재판독 결과와 사진을 붙여 승인 요청. `launch.approval_remind_sec` 마다 다시 알린다 |
+| 재판독 → `LAUNCHING` | 서버 | **모드 `AUTO`**: 재판독이 비상이고, 사진으로 확인한 조준 오차가 `launch.aim_tolerance_deg` 안이면 투척 명령(S2 actuate). 실물 · 모의 · 시뮬레이션 모두 같은 조건이다. 정상은 오탐으로 닫고, 그 밖에 조건을 못 채우면 `AWAITING_APPROVAL` 로 넘긴다 |
+| 재판독 → `AWAITING_APPROVAL` | 서버 | `APPROVAL` 모드이거나 `AUTO`에서 승인이 필요하면 재판독 결과와 사진을 붙여 승인 요청. `launch.approval_remind_sec` 마다 다시 알린다 |
 | `AWAITING_APPROVAL` → `LAUNCHING` | 사용자(A3 approve) | 투척 명령 |
 | 재판독 → `DISMISSED` | 서버 | `launch.search_steps` 번을 다 봐도 정상(열원 없음)이면 오탐으로 닫는다 |
 | `LAUNCHING` → 투척 후 판독 | 로봇 보고 `ACTUATED` | 투척 후 한 번 더 판독해 `after_check` 에 남긴다. 정상이면 `RESOLVED` |
