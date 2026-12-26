@@ -69,7 +69,10 @@ export function LaunchDialog({ canDismiss, onOpen }: {
           <div className="lch-info">
             <div><span>도착 후 재판독</span><b className={rc?.grade === 'EMERGENCY' ? 'red' : ''}>{rc?.grade ? GRADE_KO[rc.grade] ?? rc.grade : '-'}</b></div>
             <div><span>열원 비율</span><b>{rc?.value != null ? `${(rc.value * 100).toFixed(1)}%` : '-'}</b></div>
-            <div><span>조준</span><b className={rc?.aimed ? '' : 'orange'}>{rc?.bearingDeg != null ? `${rc.bearingDeg > 0 ? '왼쪽' : '오른쪽'} ${Math.abs(rc.bearingDeg).toFixed(1)}°` : '-'}{rc?.aimed ? ' · 범위 안' : rc?.bearingDeg != null ? ' · 범위 밖' : ''}</b></div>
+            <div><span>조준</span><b className={rc?.bearingDeg != null && rc.aimed ? '' : 'orange'}>
+              {!rc ? '-' : rc.bearingDeg == null ? '사진으로 확인 못 함'
+                : `${rc.bearingDeg > 0 ? '왼쪽' : '오른쪽'} ${Math.abs(rc.bearingDeg).toFixed(1)}° · 범위 ${rc.aimed ? '안' : '밖'}`}
+            </b></div>
             <div><span>화재 위치</span><b>({inc.x.toFixed(1)}, {inc.y.toFixed(1)})</b></div>
             <div><span>감지</span><b>{ago(inc.createdAt)}</b></div>
             {rc?.reason && <p>{rc.reason}</p>}

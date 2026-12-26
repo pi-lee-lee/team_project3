@@ -88,7 +88,9 @@ export function incidentEventText(e: IncidentEvent) {
   const parts: string[] = [];
   if (d.grade) parts.push(gradeText(String(d.grade)));
   if (typeof d.value === 'number') parts.push(`열원 비율 ${(d.value * 100).toFixed(1)}%`);
-  if (typeof d.bearingDeg === 'number') parts.push(`조준 ${d.bearingDeg}°${d.aimed === false ? ' (범위 밖)' : ''}`);
+  if (e.type !== 'AFTER_CHECKED' && e.type !== 'MONITOR_CHECKED' && typeof d.bearingDeg === 'number') {
+    parts.push(`조준 ${d.bearingDeg}°${d.aimed === false ? ' (범위 밖)' : ''}`);
+  }
   if (d.robotCode) parts.push(String(d.robotCode));
   if (d.taskId) parts.push(`작업 #${d.taskId}`);
   if (d.commandId) parts.push(String(d.commandId));
@@ -98,11 +100,11 @@ export function incidentEventText(e: IncidentEvent) {
 }
 
 /** 재판독 결과 한 줄 */
-export function checkText(c: IncidentCheck | null | undefined) {
+export function checkText(c: IncidentCheck | null | undefined, showAim = true) {
   if (!c || !c.grade) return '아직 없음';
   const parts = [gradeText(c.grade)];
   if (typeof c.value === 'number') parts.push(`열원 비율 ${(c.value * 100).toFixed(1)}%`);
-  if (typeof c.bearingDeg === 'number') parts.push(`조준 ${c.bearingDeg}°${c.aimed ? '' : ' (범위 밖)'}`);
+  if (showAim && typeof c.bearingDeg === 'number') parts.push(`조준 ${c.bearingDeg}°${c.aimed ? '' : ' (범위 밖)'}`);
   if (c.reason) parts.push(c.reason);
   return parts.join(' · ');
 }

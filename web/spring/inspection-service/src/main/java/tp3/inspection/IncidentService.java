@@ -725,7 +725,13 @@ public class IncidentService {
                         saveRecheck(id, res);
                         return;
                     }
+                    // 회전 실패 시 회전 전 사진으로 계산한 기구 기준 오차를 남긴다.
+                    double err = ((Number) res.get("bearingDeg")).doubleValue() - off;
+                    double rounded = Math.round(err * 10) / 10.0;
+                    res.put("launcherBearingDeg", rounded);
+                    res.put("bearingDeg", rounded);
                     aimed = false;
+                    res.put("aimed", aimed);
                 }
             }
         } else {
@@ -763,6 +769,7 @@ public class IncidentService {
         if (lidarNow != null) {
             res.put("lidarAheadM", Math.round(lidarNow * 1000) / 1000.0);    // 쏘는 방향(로봇 정면)의 거리: 기록용
         }
+        saveRecheck(id, res);
         event(id, "SYSTEM", "RECHECKED", res, null);
         if ("NORMAL".equals(grade)) {
             close(id, "DISMISSED", "SYSTEM", "도착 후 재판독이 정상(열원 없음) — 오탐으로 닫음");

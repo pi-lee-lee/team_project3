@@ -213,7 +213,7 @@ function IncidentDetail({ r, d, open }: DetailProps<'incident'>) {
             </KV>
             <KV k="출동 작업">{i.taskId ? <button className="dz-link" onClick={() => open({ kind: 'task', id: i.taskId! })}>작업 #{i.taskId} 보기</button> : '아직 없음'}</KV>
             <KV k="도착 후 재판독">{checkText(i.recheck)}</KV>
-            {!heat && <KV k="투척 후 판독">{checkText(i.afterCheck)}</KV>}
+            {!heat && <KV k="투척 후 판독">{checkText(i.afterCheck, false)}</KV>}
             {i.approvedBy && <KV k="승인">{i.approvedBy} · {fmtTime(i.approvedAt)}</KV>}
           </Section>
           <Section title="사진">
