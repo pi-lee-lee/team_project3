@@ -600,6 +600,12 @@ public class MissionService {
         return run == null ? null : run.missionId;
     }
 
+    /** 종료·취소 요청을 받으면 목록에서 빠지기 전에도 진행 중으로 보지 않는다. */
+    public boolean isMissionRunning(long robotId, long missionId) {
+        Running run = runningByRobot.get(robotId);
+        return run != null && run.missionId == missionId && !run.cancelRequested && !run.finish.isDone();
+    }
+
     /** 미션의 사건 기록을 보고한다(outbox 경유). */
     public void report(long missionId, String type, Map<String, ?> detail) {
         event(missionId, type, detail);

@@ -3,6 +3,8 @@ package tp3.robot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -27,15 +29,18 @@ import java.util.Set;
 @RestController
 public class RobotController {
 
+    private static final Logger log = LoggerFactory.getLogger(RobotController.class);
     private final RobotRepository repo;
     private final RobotRegistry registry;
     private final ControlService control;
     private final MissionService missions;
+    private final ActuatorService actuators;
     private final KeepoutService keepout;
     private final ObjectMapper om = new ObjectMapper();
 
     public RobotController(RobotRepository repo, RobotRegistry registry, ControlService control, MissionService missions,
-                           KeepoutService keepout) {
+                           KeepoutService keepout, ActuatorService actuators) {
+        this.actuators = actuators;
         this.keepout = keepout;
         this.repo = repo;
         this.registry = registry;
@@ -191,7 +196,18 @@ public class RobotController {
     /** 비상 정지는 모든 로그인 사용자가 쓸 수 있다. */
     @PostMapping({"/api/robots/{id}/estop", "/api/admin/robots/{id}/estop"})
     public Map<String, Object> estop(@PathVariable long id, HttpServletRequest req) {
-        return missions.emergencyStop(id, CurrentUser.from(req).login());
+        RuntimeException retryFailure = null;
+        try {
+            actuators.stopRetries(id);
+        } catch (RuntimeException e) {
+            retryFailure = e;
+        }
+        try {
+            return missions.emergencyStop(id, CurrentUser.from(req).login());
+        } finally {
+            // 중단 실패 로그도 주행 정지 시도 뒤에 남긴다.
+            if (retryFailure != null) log.error("로봇 {} 재전송 중단 실패", id, retryFailure);
+        }
     }
 
     // ------------------------------------------------------------- 관리자
