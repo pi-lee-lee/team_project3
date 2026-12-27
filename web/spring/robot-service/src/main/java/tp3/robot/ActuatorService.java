@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * 투척 명령(INTERFACES.md 2.2 · 4.1). 쏠지 말지는 inspection-service 가 정한다.
  * - 같은 commandId 가 다시 오면 보내지 않고 지난 상태를 돌려준다(actuator_command 표).
  * - 비상 정지나 출동 종료·취소 요청이 있으면 첫 전송과 재전송을 막는다.
- * - 수락 전에는 2초마다 최초 어댑터로만 다시 보낸다. 20초 안에 끝나지 않으면 TIMEOUT.
+ * - 첫 전송에 성공한 명령만 수락 전까지 2초마다 최초 어댑터로 다시 보낸다. 20초 안에 끝나지 않으면 TIMEOUT.
  * - 결과는 그 로봇이 하고 있는 미션의 사건 기록(ACTUATED / ACTUATE_FAILED)으로 보고한다.
  */
 @Service
@@ -104,7 +104,20 @@ public class ActuatorService {
                 throw notSent(p, "NOT_READY", "출동 작업이 종료되거나 취소되어 투척 명령을 보내지 않았습니다.");
             }
             if (p.phase().get() == Phase.WAITING) {
-                a.actuate(commandId, kind, count, params);
+                try {
+                    a.actuate(commandId, kind, count, params);
+                } catch (RuntimeException e) {
+                    // 전송 오류보다 기구 응답이 먼저 확정됐다면 보낸 것으로 처리한다.
+                    if (stops.get() != stopCount || estops.stopped(robotId)) {
+                        p.phase().compareAndSet(Phase.WAITING, Phase.ESTOP);
+                    }
+                    if (p.phase().compareAndSet(Phase.WAITING, Phase.FINISHED)) {
+                        throw notSent(p, "NOT_READY", "투척 명령의 첫 전송에 실패해 재전송하지 않습니다. 이미 던졌을 수 있으니 현장을 확인하세요.");
+                    }
+                    if (p.phase().compareAndSet(Phase.ESTOP, Phase.FINISHED)) {
+                        throw notSent(p, "ESTOP", "첫 전송 중 비상 정지로 재전송을 멈췄습니다. 이미 던졌을 수 있으니 현장을 확인하세요.");
+                    }
+                }
             } else if (p.phase().compareAndSet(Phase.ESTOP, Phase.FINISHED)) {
                 throw notSent(p, "ESTOP", "비상 정지로 투척 명령을 보내지 않았습니다.");
             }

@@ -30,6 +30,7 @@ import java.util.Set;
 public class RobotController {
 
     private static final Logger log = LoggerFactory.getLogger(RobotController.class);
+    private static final Set<String> LAUNCHERS = Set.of("mock", "arduino");
     private final RobotRepository repo;
     private final RobotRegistry registry;
     private final EstopService estops;
@@ -278,7 +279,7 @@ public class RobotController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지도 이름은 양쪽 공백 없이 64자 이내로 입력하세요");
         if (c.has("physical") && !c.path("physical").isBoolean())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실물 여부는 참 또는 거짓이어야 합니다");
-        if (c.has("launcher") && !Set.of("mock", "arduino").contains(c.path("launcher").asText()))
+        if (c.has("launcher") && !LAUNCHERS.contains(c.path("launcher").asText()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "launcher는 \"arduino\"(실물 기구) 또는 \"mock\"(모의)만 지정할 수 있습니다");
         return c.toString();
     }
@@ -300,6 +301,7 @@ public class RobotController {
         m.put("estop", estops.info(r.robotId()));
         RobotAdapter a = registry.adapterOrNull(r.robotId());
         m.put("connected", a != null && a.state().connected());
+        m.put("hasLauncher", a == null ? null : a.hasLauncher());
         var lease = control.holder(r.robotId());
         m.put("control", lease == null ? null : lease.view());
         m.put("mission", missions.active(r.robotId()));
@@ -307,6 +309,13 @@ public class RobotController {
             JsonNode cfg = om.readTree(r.config());
             m.put("map", cfg.path("map").textValue());
             m.put("physical", cfg.path("physical").asBoolean(false));
+            boolean configured = LAUNCHERS.contains(cfg.path("launcher").asText());
+            // 기구 설정이 없는 실물은 어댑터가 없어도 비상 정지 해제를 기다릴 대상이 아니다.
+            if (!configured && cfg.path("physical").booleanValue()) {
+                m.put("hasLauncher", false);
+            } else if (a != null && "MOCK".equals(r.adapterType()) && configured) {
+                m.put("hasLauncher", true);
+            }
             if (withConfig) m.put("config", cfg);
         } catch (Exception e) {
             m.put("map", null);

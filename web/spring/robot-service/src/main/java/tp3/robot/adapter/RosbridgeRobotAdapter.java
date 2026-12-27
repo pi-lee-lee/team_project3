@@ -63,6 +63,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private final String videoUrl;
     private final boolean compressed;
     private final boolean renderOccupancy;
+    private final boolean physical;
     private final boolean mockLauncher;
     /** 실물 투척 기구("launcher": "arduino"): 기본 기구 토픽으로 명령을 보내고, 화재 출동 목표는 출동 전용 토픽으로 보낸다. */
     private final boolean deviceLauncher;
@@ -112,6 +113,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     public RosbridgeRobotAdapter(String code, JsonNode config) {
         this.code = code;
+        this.physical = config.path("physical").booleanValue();
         this.mockLauncher = "mock".equals(config.path("launcher").textValue());
         this.deviceLauncher = "arduino".equals(config.path("launcher").textValue());
         this.renderOccupancy = "occupancy".equals(config.path("mapRendering").asText());
@@ -309,8 +311,10 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     private void handle(WebSocket source, JsonNode n) {
         String op = n.path("op").asText();
         if ("service_response".equals(op) && "topics".equals(n.path("id").asText())) {
+            JsonNode names = n.path("values").path("topics");
+            if (!names.isArray()) return;
             Set<String> s = ConcurrentHashMap.newKeySet();
-            n.path("values").path("topics").forEach(t -> s.add(t.asText()));
+            names.forEach(t -> s.add(t.asText()));
             topicList = s;
             return;
         }
@@ -337,8 +341,13 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         if (topic.equals(topics.get("actuatorState"))) {
             try {
                 JsonNode s = om.readTree(msg.path("data").asText());
-                actuatorState = new ActuatorState(s.path("ready").asBoolean(false),
-                        s.hasNonNull("remaining") ? s.path("remaining").asInt() : null, s.path("fault").asText(""));
+                // 잘못된 메시지로 기구가 있다고 판단하거나 마지막 수신 시각을 갱신하지 않는다.
+                if (s == null || !s.path("ready").isBoolean()) return;
+                JsonNode remaining = s.path("remaining");
+                if (s.hasNonNull("remaining") && (!remaining.isIntegralNumber() || !remaining.canConvertToInt())) return;
+                if (s.has("fault") && !s.path("fault").isTextual()) return;
+                actuatorState = new ActuatorState(s.path("ready").booleanValue(),
+                        s.hasNonNull("remaining") ? remaining.intValue() : null, s.path("fault").asText(""));
                 actuatorStateAt = System.currentTimeMillis();
             } catch (Exception e) {
                 log.debug("[{}] bad actuator state", code);
@@ -512,7 +521,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
     @Override
     public void actuate(String commandId, String kind, int count, String paramsJson) {
         if (!actuatorAllowed()) {
-            throw new UnsupportedOperationException("로봇 연결 설정의 투척 기구(launcher) 또는 시뮬레이션 연결을 확인해야 합니다");
+            throw new UnsupportedOperationException("로봇 연결 설정의 투척 기구(launcher) 또는 기구 상태 수신 여부를 확인하세요");
         }
         ObjectNode data = om.createObjectNode().put("commandId", commandId).put("kind", kind).put("count", count);
         try {
@@ -534,10 +543,17 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
         return actuatorAllowed() && System.currentTimeMillis() - actuatorStateAt < 3000 ? actuatorState : null;
     }
 
-    /** 기구 설정(모의 · 실물)이 없으면 확인된 시뮬레이션에서만 기본 기구 토픽으로 명령을 보낸다. */
+    @Override
+    public Boolean hasLauncher() {
+        if (mockLauncher || deviceLauncher) return true;
+        if (physical) return false;
+        // 구독만 해도 토픽 목록에 나타난다. 이 어댑터가 받은 마지막 상태는 재연결해도 유지한다.
+        return actuatorState == null ? null : Boolean.TRUE;
+    }
+
+    /** 실물은 기구 설정이 필수다. 그 외에는 기구 상태를 받은 적이 있어도 허용한다. */
     private boolean actuatorAllowed() {
-        Set<String> tl = topicList;
-        return mockLauncher || deviceLauncher || (tl != null && tl.contains(SIM_STATUS_TOPIC));
+        return Boolean.TRUE.equals(hasLauncher());
     }
 
     @Override
@@ -727,6 +743,11 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
 
     @Override
     public void sendGoal(String goalId, double x, double y, double yaw, double[] exitZone) {
+        // 대응 로봇을 고른 뒤 연결 설정이 바뀌었을 수 있다.
+        boolean response = RESPONSE_GOAL_ID.matcher(goalId).matches();
+        if (response && !actuatorAllowed()) {
+            throw new IllegalStateException("투척 기구가 확인되지 않아 출동 목표를 보내지 않습니다");
+        }
         ObjectNode data = om.createObjectNode().put("goalId", goalId).put("x", x).put("y", y).put("yaw", yaw);
         if (exitZone != null && exitZone.length == 4) {
             var z = data.putArray("exitZone");      // 목표 브리지: 이 구역 안에서 막히면 복구 없이 바로 진입 불가
@@ -734,7 +755,7 @@ public class RosbridgeRobotAdapter implements RobotAdapter, WebSocket.Listener {
                 z.add(v);
             }
         }
-        String topicKey = (mockLauncher || deviceLauncher) && RESPONSE_GOAL_ID.matcher(goalId).matches() ? "mockResponseGoal" : "goal";
+        String topicKey = (mockLauncher || deviceLauncher) && response ? "mockResponseGoal" : "goal";
         publishString(topicKey, data.toString());
     }
 

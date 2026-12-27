@@ -129,6 +129,11 @@ public interface RobotAdapter extends AutoCloseable {
     default void onActuatorStatus(Consumer<ActuatorStatus> listener) {
     }
 
+    /** 투척 기구 구성 여부. 미확인은 null이며, 한 번 확인한 기구는 응답이 끊겨도 유지한다. */
+    default Boolean hasLauncher() {
+        return null;
+    }
+
     /** 투척 기구가 없거나 상태를 받은 적이 없으면 null. */
     default ActuatorState actuatorState() {
         return null;

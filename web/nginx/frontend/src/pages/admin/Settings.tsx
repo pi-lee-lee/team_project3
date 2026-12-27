@@ -28,7 +28,7 @@ const GROUPS: { header: string; footer?: string; items: [key: string, label: str
   {
     header: '사건',
     items: [
-      ['incident.responder_robot_id', '출동시킬 로봇', 'robot', '비워 두면 연결된 로봇 가운데 한가한 것을 고른다'],
+      ['incident.responder_robot_id', '출동시킬 로봇', 'robot', '화재·열원 확인에는 같은 지도에서 투척 기구가 확인된 ROSBRIDGE 로봇만 출동한다. 비워 두면 한가한 로봇을 우선하고, 지정하면 그 로봇만 기다린다'],
       ['incident.merge_radius_m', '사건 묶음 거리 (m)', 'number', '열린 사건에서 이 거리 안의 감지는 새 사건을 만들지 않는다'],
       ['incident.monitor_interval_sec', '현장 감시 간격 (초)', 'number', '투척 뒤에도 열원이 남으면 대응 로봇이 그 자리에 머물며 이 간격으로 다시 찍어 본다'],
       ['incident.monitor_clear_count', '감시 종료 기준 (연속 정상 횟수)', 'number', '현장 감시 중 연속으로 이만큼 정상이면 열원이 사라진 것으로 보고 사건을 닫는다'],

@@ -31,7 +31,7 @@ public class SettingsService {
         DEFAULTS.put("launch.params", "{}");                    // 기구가 받는 추가 값(세기 등)의 자리
         DEFAULTS.put("launch.search_steps", "3");               // 도착 후 재판독을 다시 해 보는 횟수
         DEFAULTS.put("launch.approval_remind_sec", "30");
-        DEFAULTS.put("incident.responder_robot_id", "null");    // 비우면 감지한 로봇이 아닌 한가한 로봇, 없으면 아무 로봇
+        DEFAULTS.put("incident.responder_robot_id", "null");    // 화재·열원 확인은 같은 지도의 투척 기구가 있는 로봇만 사용. 비우면 한가한 로봇 우선, 지정하면 대체하지 않음
         DEFAULTS.put("incident.merge_radius_m", "1.0");         // 이 거리 안의 감지는 열린 사건 하나로 묶는다
         DEFAULTS.put("incident.reopen_grace_sec", "60");     // 사건을 닫은 뒤 이 시간이 지나도 같은 감지가 계속 오면 새 사건으로 다시 연다
         DEFAULTS.put("incident.monitor_interval_sec", "10"); // 투척 뒤 열원이 남았을 때 현장에서 다시 찍어 보는 간격

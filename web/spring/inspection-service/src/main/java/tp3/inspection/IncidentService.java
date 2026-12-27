@@ -393,18 +393,25 @@ public class IncidentService {
         Duration paused = Duration.ZERO;
         for (var e : jdbc.sql("""
                 SELECT type, (detail->>'robotId')::bigint AS robot_id, occurred_at FROM incident_event
-                WHERE incident_id = ? AND type IN ('ESTOP_HELD', 'ESTOP_RELEASED') ORDER BY event_id""")
+                WHERE incident_id = ? AND type IN ('ESTOP_HELD', 'ESTOP_RELEASED', 'DISPATCH_HELD') ORDER BY event_id""")
                 .param(id).query().listOfRows()) {
             Instant at = ((java.sql.Timestamp) e.get("occurred_at")).toInstant();
             if ("ESTOP_HELD".equals(e.get("type"))) {
                 robotId = num(e.get("robot_id"));
                 start = at;
-            } else if (start != null) {
-                paused = paused.plus(Duration.between(start, at));
+            } else {
+                if (start != null) paused = paused.plus(Duration.between(start, at));
                 start = null;
+                // 해제 뒤에 기구가 없다고 확인된 경우에도 임시 선택만 푼다.
+                if ("DISPATCH_HELD".equals(e.get("type")) && e.get("robot_id") != null) robotId = null;
             }
         }
         return new DispatchWait(robotId, start != null, paused);
+    }
+
+    private static boolean waitForEstop(JsonNode r) {
+        JsonNode launcher = r.path("hasLauncher");
+        return r.hasNonNull("estop") && (!launcher.isBoolean() || launcher.booleanValue());
     }
 
     private void holdDispatch(long id, long robotId) {
@@ -419,7 +426,7 @@ public class IncidentService {
         } catch (org.springframework.web.client.RestClientException e) {
             return false;
         }
-        if (r == null || !r.hasNonNull("estop")) return false;
+        if (r == null || !waitForEstop(r)) return false;
         holdDispatch(id, robotId);
         return true;
     }
@@ -427,27 +434,35 @@ public class IncidentService {
     /** DETECTED: 대응 로봇을 골라(점검 중이면 그 작업을 멈추고) 투척 위치로 보낸다. */
     private void dispatch(long id, Map<String, Object> inc) {
         String map = (String) inc.get("map");
-        JsonNode r;
+        JsonNode robots;
         DispatchWait wait = dispatchWait(id);
-        try { r = chooseResponder(inc, wait.robotId()); }
+        try { robots = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class); }
         catch (org.springframework.web.client.RestClientException e) {
-            if (wait.held()) return;  // 해제를 확인하지 못했다.
-            r = null;
+            robots = null;
         }
-        if (r != null && r.hasNonNull("estop")) {
-            if (!wait.held()) holdDispatch(id, r.path("robotId").asLong());
+        if (wait.robotId() != null && robots != null) {
+            for (JsonNode held : robots) {
+                if (held.path("robotId").asLong() != wait.robotId()) continue;
+                JsonNode launcher = held.path("hasLauncher");
+                if (launcher.isBoolean() && !launcher.booleanValue()) {
+                    event(id, "SYSTEM", "DISPATCH_HELD", Map.of("robotId", wait.robotId(),
+                            "reason", "기다리던 로봇에 투척 기구가 없어 출동 가능한 로봇을 기다립니다"), null);
+                    wait = dispatchWait(id);
+                } else if (wait.held() && !waitForEstop(held)) {
+                    event(id, "SYSTEM", "ESTOP_RELEASED", Map.of("robotId", wait.robotId()), null);
+                    wait = dispatchWait(id);
+                }
+                break;
+            }
+        }
+        if (wait.held()) return;  // 해제나 기구 없음을 확인하지 못했다.
+        JsonNode r = chooseResponder(inc, wait.robotId(), robots);
+        if (r != null && waitForEstop(r)) {
+            holdDispatch(id, r.path("robotId").asLong());
             return;
         }
-        if (wait.held()) {
-            if (r == null) {
-                JsonNode held = robot.get().uri("/internal/robots/{id}", wait.robotId()).retrieve().body(JsonNode.class);
-                if (held == null || held.hasNonNull("estop")) return;
-            }
-            event(id, "SYSTEM", "ESTOP_RELEASED", Map.of("robotId", wait.robotId()), null);
-            wait = dispatchWait(id);
-        }
         if (r == null) {
-            String reason = "같은 지도에서 출동 가능한 로봇이 없습니다 (지도 " + map + ")";
+            String reason = "같은 지도에서 투척 기구를 갖추고 출동 가능한 로봇이 없습니다 (지도 " + map + ")";
             if (!hasEvent(id, "DISPATCH_HELD"))
                 event(id, "SYSTEM", "DISPATCH_HELD", Map.of("reason", reason), null);
             if (wait.timedOut(inc)) fail(id, reason);
@@ -687,23 +702,21 @@ public class IncidentService {
         return ((Number) o).doubleValue();
     }
 
-    /** 설정된 로봇 → 없으면 연결된 로봇 가운데 한가한 것 → 그것도 없으면 연결된 아무 로봇(점검을 멈추고 보낸다). */
-    private JsonNode chooseResponder(Map<String, Object> inc, Long heldRobot) {
+    /** 화재·열원 확인 모두 투척 기구가 필요하다. 지정이 없으면 한가한 로봇을 우선한다. */
+    private JsonNode chooseResponder(Map<String, Object> inc, Long heldRobot, JsonNode list) {
         String map = (String) inc.get("map");
-        if (map == null || map.isBlank()) return null;
+        if (list == null || map == null || map.isBlank()) return null;
         Long requested = heldRobot != null ? heldRobot : num(inc.get("responder_id"));
         JsonNode configured = settings.get("incident.responder_robot_id");
         if (requested == null && configured.isNumber()) requested = configured.asLong();
         JsonNode busy = null;
-        JsonNode list = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class);
-        if (list == null) return null;
         for (JsonNode r : list) {
-            // 이미 고른 로봇의 연결이 끊겨도 비상 정지 중이면 같은 로봇을 기다린다.
-            if (requested != null && requested == r.path("robotId").asLong() && r.hasNonNull("estop")
-                    && map.equals(r.path("map").textValue()) && "ROSBRIDGE".equals(r.path("adapterType").asText())) return r;
-            if (!map.equals(r.path("map").textValue()) || !r.path("enabled").asBoolean()
-                    || !r.path("connected").asBoolean() || !"ROSBRIDGE".equals(r.path("adapterType").asText())) continue;
             if (requested != null && requested != r.path("robotId").asLong()) continue;
+            if (!map.equals(r.path("map").textValue()) || !"ROSBRIDGE".equals(r.path("adapterType").asText())) continue;
+            // 지정했거나 이미 기다리던 로봇만 기구 확인 전에도 비상 정지 해제를 기다린다.
+            if (requested != null && waitForEstop(r)) return r;
+            if (!r.path("hasLauncher").booleanValue()) continue;
+            if (!r.path("enabled").asBoolean() || !r.path("connected").asBoolean()) continue;
             if (!r.hasNonNull("mission") || r.path("mission").isEmpty()) return r;
             if (busy == null) busy = r;
         }
