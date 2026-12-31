@@ -40,6 +40,7 @@ public class LaunchTestService {
     private final JdbcClient jdbc;
     private final RobotRepository repo;
     private final RobotRegistry registry;
+    private final EstopService estops;
     private final ControlService control;
     private final MissionService missions;
     private final ActuatorService actuator;
@@ -51,7 +52,8 @@ public class LaunchTestService {
     });
 
     public LaunchTestService(JdbcClient jdbc, RobotRepository repo, RobotRegistry registry, ControlService control,
-                             MissionService missions, ActuatorService actuator) {
+                             MissionService missions, ActuatorService actuator, EstopService estops) {
+        this.estops = estops;
         this.jdbc = jdbc;
         this.repo = repo;
         this.registry = registry;
@@ -62,6 +64,7 @@ public class LaunchTestService {
 
     /** 한 발 쏜다. 제어권을 가진 사람만, 점검 · 출동 작업이 없을 때만. */
     public Map<String, Object> fire(long robotId, CurrentUser u) {
+        estops.check(robotId);
         var robot = repo.robot(robotId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (!control.isHolder(robotId, u.id())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "제어권을 먼저 획득하세요");
@@ -74,6 +77,7 @@ public class LaunchTestService {
         RobotAdapter.Pose p = a.mapView().pose();
         Double front = a.state().frontObstacleM();
         String commandId = "test-" + UUID.randomUUID();
+        estops.check(robotId);
         long shotId = jdbc.sql("""
                         INSERT INTO launch_shot (robot_id, command_id, login, state, map, x, y, yaw_deg, front_m)
                         VALUES (?, ?, ?, 'SENT', ?, ?, ?, ?, ?) RETURNING shot_id""")
@@ -82,7 +86,7 @@ public class LaunchTestService {
                         front)
                 .query(Long.class).single();
         try {
-            actuator.actuate(robotId, commandId, "LAUNCH", 1, "{}");
+            actuator.actuate(robotId, null, commandId, "LAUNCH", 1, "{}");
         } catch (RuntimeException e) {
             finish(shotId, "FAILED", e instanceof ResponseStatusException r ? r.getReason() : e.getMessage(), null);
             throw e;

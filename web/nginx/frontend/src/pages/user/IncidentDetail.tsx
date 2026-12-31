@@ -55,9 +55,11 @@ export default function IncidentDetail() {
           {i.closeReason && i.state !== 'FAILED' && <Row title="사유" detail={i.closeReason} />}
         </Group>
 
-        <Group header="판독" footer="도착 후 재판독: 로봇 카메라로 열화상 이미지를 다시 봅니다. 조준 각은 화면 가운데에서 벗어난 정도입니다.">
+        <Group header="판독" footer={`도착 후 재판독: 로봇 카메라로 열화상 이미지를 다시 봅니다. ${i.recheck?.launcherBearingDeg != null
+          ? '조준 각은 투척 기구 방향에서 벗어난 정도입니다.'
+          : '조준 각은 화면 가운데에서 벗어난 정도입니다.'}`}>
           <Row title="도착 후 재판독" subtitle={checkText(i.recheck)} />
-          <Row title="투척 후 판독" subtitle={checkText(i.afterCheck)} />
+          <Row title="투척 후 판독" subtitle={checkText(i.afterCheck, false)} />
         </Group>
 
         <div className="inc-photos">

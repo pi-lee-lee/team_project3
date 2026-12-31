@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { LaunchResult, LaunchShot } from '../../api/types';
+import { EstopNotice } from '../../EstopNotice';
 import { ErrorBox, fmtTime, useAction, useApi, useAuth, usePoll } from '../../util';
 import { Icon } from '../../Icon';
 import { Group, Page, Picker, Segmented } from '../../ui';
@@ -44,21 +45,23 @@ export default function LaunchTest() {
   const shots = usePoll(() => (robotId ? api.launchShots(robotId) : Promise.resolve([] as LaunchShot[])), 1500, [robotId]);
   const act = useAction();
   const s = st.data && st.data.robotId === robotId ? st.data : null;
-  const iHold = !!s?.control && s.control.kind === 'USER' && s.control.userId === me?.userId;
-  const canAcquire = !!s?.connected && (!s?.control || iHold);
+  const iHold = !s?.estop && !!s?.control && s.control.kind === 'USER' && s.control.userId === me?.userId;
+  const canAcquire = !s?.estop && !!s?.connected && (!s?.control || iHold);
   const acquire = () => act.run(async () => { await api.acquireControl(robotId!); await st.reload(); });
 
   const [armed, setArmed] = useState(false);       // 발사는 두 번 눌러야 나간다
   useEffect(() => {
+    if (s?.estop) { setArmed(false); return; }
     if (!armed) return;
     const t = setTimeout(() => setArmed(false), 4000);
     return () => clearTimeout(t);
-  }, [armed]);
+  }, [armed, s?.estop?.at]);
   const [selected, setSelected] = useState<number | null>(null);
   const list = shots.data ?? [];
   const firing = list.some((x) => x.state === 'SENT');
   const launcher = s?.launcher ?? null;
-  const fireBlock = !s?.connected ? '로봇 연결 끊김'
+  const fireBlock = s?.estop ? '비상 정지 중에는 발사할 수 없습니다'
+    : !s?.connected ? '로봇 연결 끊김'
     : !iHold ? '제어권을 먼저 획득하세요'
     : !launcher ? '투척 기구 응답 없음 (로봇 런치 · 연결 설정 launcher 확인)'
     : !launcher.ready ? `투척 기구 준비 안 됨${launcher.fault ? ` · ${launcher.fault}` : ''}`
@@ -90,6 +93,7 @@ export default function LaunchTest() {
           }))} />
       </div>
       <ErrorBox msg={act.error || st.error || shots.error} />
+      <EstopNotice robot={s} reload={st.reload} />
       {robotId && (
         <div className="monitor">
           <div className="main-view">
@@ -120,7 +124,7 @@ export default function LaunchTest() {
               <Icon name="target" size={22} />{armed ? '한 번 더 누르면 발사' : firing ? '쏘는 중…' : '발사'}
             </button>
             {fireBlock && !firing && <div className="muted small">{fireBlock}</div>}
-            <button className="danger estop" onClick={() => act.run(async () => { await api.estop(robotId); await st.reload(); })}>
+            <button className="danger estop" onClick={() => act.run(async () => { try { await api.estop(robotId); } finally { await st.reload(); } })}>
               <Icon name="exclamationmark.octagon.fill" size={22} />비상 정지
             </button>
           </div>

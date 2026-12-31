@@ -40,6 +40,12 @@ public class TaskService {
         this.robot = robotClient;
     }
 
+    static final class RobotStopped extends ResponseStatusException {
+        RobotStopped() {
+            super(HttpStatus.CONFLICT, "비상 정지 중입니다. 관제 화면에서 해제한 다음 다시 시도하세요");
+        }
+    }
+
     // ------------------------------------------------------------- 생성
     public Map<String, Object> create(CurrentUser u, long robotId, List<Long> pointIds, String note, Long recheckOf) {
         return create(u, robotId, pointIds, note, recheckOf, null);
@@ -60,6 +66,7 @@ public class TaskService {
             points.add(p);
         }
         JsonNode r = validateMap(robotId, points);
+        if (r.hasNonNull("estop")) throw new RobotStopped();
         long taskId = store.insertTask(robotId, r.path("code").asText(), u.id(), u.login(), note, recheckOf, scheduleId);
         for (int i = 0; i < points.size(); i++) {
             store.insertTaskPoint(taskId, i + 1, ((Number) points.get(i).get("point_id")).longValue());

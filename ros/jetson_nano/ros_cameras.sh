@@ -36,7 +36,8 @@ case "$action" in
  start)
     if [[ -z "$pid" ]]; then
         if [[ ! -f "$project_dir/install/setup.bash" ]]; then
-            echo '먼저 프로젝트에서 colcon build를 실행해주세요.' >&2; exit 1
+            echo '카메라를 켰습니다. install이 없어 로컬 영상 변환은 건너뜁니다. 중계와 판독은 압축 영상을 직접 사용합니다.'
+            exit 0
         fi
         # ROS setup scripts may reference unset variables.
         set +u

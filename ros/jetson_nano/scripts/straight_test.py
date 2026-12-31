@@ -4,8 +4,8 @@
 Runs in the jetbot-mini-ros2 container next to the driver and nano_imu:
     python3 straight_test.py --seconds 7
 Publishes /cmd_vel forward (linear 0.04, angular 0 -> both wheels at min_pwm with the
-forward gains), integrates /nano/imu angular_velocity.z, and always sends zero velocity and
-disables the motors at the end (also on Ctrl+C or an error).
+forward gains) and integrates /nano/imu angular_velocity.z. Only an attempted motor enable
+requires a final zero velocity and disable, even if the enable response was lost.
 """
 import argparse
 import json
@@ -32,7 +32,7 @@ def main():
         raise SystemExit('--seconds must be 0-10')
     rclpy.init()
     node = rclpy.create_node('straight_test')
-    cmd = node.create_publisher(Twist, '/cmd_vel', 1)
+    enable_attempted = False
     enable = node.create_client(SetBool, '/jetbot/enable')
     s = dict(t=None, yaw=0., steady_yaw=0., start=0., driving=False, samples=0, status=None, pose=None)
 
@@ -51,8 +51,11 @@ def main():
     node.create_subscription(String, '/nano/pose_json', lambda m: s.update(pose=json.loads(m.data)), 10)
 
     def call(value):
+        nonlocal enable_attempted
         if not enable.wait_for_service(timeout_sec=3):
             raise RuntimeError('no /jetbot/enable')
+        if value:
+            enable_attempted = True
         f = enable.call_async(SetBool.Request(data=value))
         rclpy.spin_until_future_complete(node, f, timeout_sec=3)
         return f.done() and f.result().success
@@ -65,12 +68,19 @@ def main():
             rclpy.spin_once(node, timeout_sec=.05)
 
     try:
+        deadline = time.monotonic() + 8.
         spin(2.)
+        while not isinstance(s['status'], dict) or not isinstance(s['status'].get('enabled'), bool):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError('no motor state on /jetbot/status')
+            rclpy.spin_once(node, timeout_sec=min(.05, remaining))
+        if s['status']['enabled']:
+            raise RuntimeError('motors already enabled by something else')
         if s['t'] is None:
             raise RuntimeError('no /nano/imu')
-        if s['status'] and s['status'].get('enabled'):
-            raise RuntimeError('motors already enabled by something else')
         before = s['pose']
+        cmd = node.create_publisher(Twist, '/cmd_vel', 1)
         if not call(True):
             raise RuntimeError('enable failed')
         go = Twist()
@@ -88,13 +98,18 @@ def main():
                               imu_samples=s['samples'], pwm_settings='see /config/settings.json',
                               pose_before=before, pose_after=s['pose'])), flush=True)
     finally:
-        for _ in range(5):
-            cmd.publish(Twist())
-            rclpy.spin_once(node, timeout_sec=.02)
-        try:
-            call(False)
-        except Exception:
-            pass
+        if enable_attempted:
+            try:
+                for _ in range(5):
+                    cmd.publish(Twist())
+                    rclpy.spin_once(node, timeout_sec=.02)
+            except Exception as error:
+                node.get_logger().warning('정지 속도 전송 실패: %s' % error)
+            try:
+                if not call(False):
+                    raise RuntimeError('젯봇이 모터를 껐다고 답하지 않았습니다')
+            except Exception as error:
+                node.get_logger().warning('모터 끄기 실패: %s. nano_drive.sh stop으로 정지하세요.' % error)
         node.destroy_node()
         rclpy.shutdown()
 

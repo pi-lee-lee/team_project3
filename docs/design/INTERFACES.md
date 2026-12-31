@@ -100,10 +100,13 @@
 | `/inspection/actuator_state` | 로봇 → 서버, 1Hz | `{"ready": true, "remaining": 5 \| null, "fault": "" }` |
 
 - `commandId`: 서버가 만든다(`inc-{사건ID}-{순번}`). **같은 ID 가 다시 오면 실행하지 않고 지난 결과를 다시 보낸다.**
+- 출동과 투척 보정 모두 첫 전송 오류가 나면 재전송하지 않고 즉시 `FAILED`로 기록한다. 코드는 `NOT_READY`, 전송 중 비상 정지가 걸렸으면 `ESTOP`이다. 이미 던졌을 수 있으므로 현장을 확인한다. 실패 확정 전에 기구가 `ACCEPTED` · `DONE` · `FAILED`로 응답했다면 그 응답을 따르고 호출자에게는 보낸 것으로 답한다.
+- 첫 전송에 성공한 뒤 `ACCEPTED` 전에는 2초마다 최초 어댑터로만 재전송한다. 어댑터가 바뀌거나 없어졌거나, 원래 출동 미션이 끝났거나 종료·취소 요청을 받았으면 서버는 재전송을 멈추고 `FAILED`(`NOT_READY`)로 기록한다. 미션 없는 투척 보정은 미션 검사를 생략한다. 전체 시간 제한은 20초다.
 - `params`: 기구가 받는 추가 값의 자리(세기 · 각도 등). 지금은 비워 보낸다. 기구가 정해지면 설정 `launch.params` 값이 그대로 실려 간다.
 - `code`(실패): `NOT_READY` · `EMPTY`(탄 없음) · `JAMMED` · `TIMEOUT` · `ESTOP` · `UNSUPPORTED`
-- `actuator_state` 가 없으면 서버는 "투척 기구 없음"으로 보고 투척 단계를 `UNSUPPORTED` 로 끝낸다(제공 기능 `launcher`).
-- 비상 정지 중에는 명령을 받지 않고 `ESTOP` 으로 답한다.
+- ROSBRIDGE 로봇이 최근 3초 동안 유효한 `actuator_state`를 보내지 않으면 새 투척 명령은 `UNSUPPORTED`로 거절된다. 기구의 현재 상태(`launcher`)가 없어도 구성 여부(`hasLauncher`)는 바뀌지 않는다.
+- 첫 전송 전에 비상 정지를 받으면 명령을 보내지 않는다. 이미 보낸 명령(투척 보정 포함)은 재전송을 멈춘다. 서버가 `FAILED`(`ESTOP`)를 확정하기 전에 기구가 응답하면 그 응답을 따른다. `ACCEPTED`를 받으면 재전송 없이 결과나 시간 초과를 기다린다.
+- `ESTOP`은 서버의 재전송 중단 기록이다. 비상 정지와 동시에 전송된 명령이나 기구가 이미 받은 명령은 멈출 수 없다. 재전송이 중단돼도 이미 던졌을 수 있으므로 현장을 확인한다.
 
 **브리지와 기구 사이(시리얼)** — `ros/robot/src/launcher_bridge.py` 가 위 토픽을 기구의 시리얼로 바꾼다. 기본 형식은 한 줄 명령이다.
 
@@ -115,7 +118,7 @@
 | 기구 → 브리지 | `ST <ready 0\|1> <remaining\|-1>` | 상태 |
 
 포트 · 속도 · 줄 형식은 브리지 파라미터로 둔다. 기구 쪽 형식이 다르게 정해지면 **이 파일만** 바꾼다(토픽 계약과 서버는 그대로). 시뮬레이션에는 같은 토픽에 답하는 `mock_launcher.py` 를 둔다.
-실물 Waffle Pi 의 투척 기구는 아두이노(9600, `FIRE` / `FIRE 160` → `FIRED`, `SET FIRE|IDLE|HOLD|RETURN 값` · `GET` → `CONF ...`, 켜지면 `READY`)이고 명령의 `params.angle`(0~180)이 있으면 그 각도로 던진다. 각도 · 시간 설정은 `kind: "CONFIG"`, `params.set` 으로 바꾼다(`ros/robot/tools/fire.py` 용). `ros/robot/src/arduino_launcher.py` 가 위 토픽 계약을 그대로 따른다(실기 런치 기본값 `launcher:=arduino`). 로봇 연결 설정의 `"launcher": "arduino"`는 기구 명령을 기본 토픽으로, 화재 출동 목표를 출동 전용 토픽(`/inspection/mock/response_goal`, 이름은 예전 그대로)으로 보낸다. `"launcher": "mock"`은 모의 출동 목표와 모의 기구 메시지를 `/inspection/mock/` 아래로 보낸다(예전 실기 모의 시험용). 이 설정들은 개별 토픽 설정보다 우선한다. 서버는 기구 설정 없이 기구 명령을 보낼 때 시뮬레이션 연결을 확인한다. 관리자 "투척 보정" 탭의 시험 발사도 같은 계약(명령 번호 `test-…`)으로 간다.
+실물 Waffle Pi 의 투척 기구는 아두이노(9600, `FIRE` / `FIRE 160` → `FIRED`, `SET FIRE|IDLE|HOLD|RETURN 값` · `GET` → `CONF ...`, 켜지면 `READY`)이고 명령의 `params.angle`(0~180)이 있으면 그 각도로 던진다. 각도 · 시간 설정은 `kind: "CONFIG"`, `params.set` 으로 바꾼다(`ros/robot/tools/fire.py` 용). `ros/robot/src/arduino_launcher.py` 가 위 토픽 계약을 그대로 따른다(실기 런치 기본값 `launcher:=arduino`). 로봇 연결 설정의 `"launcher": "arduino"`는 기구 명령을 기본 토픽으로, 화재 출동 목표를 출동 전용 토픽(`/inspection/mock/response_goal`, 이름은 예전 그대로)으로 보낸다. `"launcher": "mock"`은 모의 출동 목표와 모의 기구 메시지를 `/inspection/mock/` 아래로 보낸다(예전 실기 모의 시험용). 이 설정들은 개별 토픽 설정보다 우선한다. 실물(`physical=true`)은 기구 설정이 필수다. 그 외에는 설정이 없어도 유효한 기구 상태를 받은 뒤 명령을 보낼 수 있다. 관리자 "투척 보정" 탭의 시험 발사도 같은 계약(명령 번호 `test-…`)으로 간다.
 
 ### 2.3 젯봇 전용: 정렬과 실시간 감지
 
@@ -318,11 +321,11 @@ class Checker(Protocol):
 
 | 호출 | 요청 → 응답 | 뜻 |
 | --- | --- | --- |
-| `POST /internal/robots/{id}/actuate` | `{"commandId", "kind": "LAUNCH", "count", "params"}` → `{"accepted": true}` 또는 409(`NOT_READY` 등) | 투척 명령. 결과는 사건 기록으로 온다(S3) |
+| `POST /internal/robots/{id}/actuate` | `{"missionId", "commandId", "kind": "LAUNCH", "count", "params"}` → `{"accepted": true}` | `missionId`는 사건의 `task_id`(누락 시 400). 해당 로봇에서 취소·종료 요청 없이 `HOLDING` 중인 출동만 허용(불일치 시 409 `NOT_READY`). 투척 보정은 별도로 미션 없이 실행한다 |
 | `GET /internal/robots/{id}/snapshot` | → JPEG + 헤더 `X-Pose`(x, y, yaw), `X-Camera`(카메라 정보 JSON) | 지금 사진과 그 순간의 위치 |
 | `POST /internal/robots/{id}/standoff` | `{"targetX", "targetY", "rangeM", "toleranceM", "max": 8}` → `{"candidates": [{"x", "y", "yaw", "distanceFromRobot"}]}` | 투척 위치 후보. 지도를 가진 robot-service 가 계산한다: 대상에서 사거리만큼 떨어지고, 빈 칸이며, 대상과의 사이에 벽이 없는 자세들. 가까운 순 |
 | `POST /internal/missions/{id}/finish` | `{"result": "COMPLETED" \| "FAILED", "reason"}` | `HOLDING` 중인 출동 미션을 끝낸다(제어권 반납) |
-| `GET /internal/robots?kind=INSPECTOR&idle=true` | → 로봇 목록(위치 포함) | 출동시킬 로봇 고르기 |
+| `GET /internal/robots` | → 로봇 목록(지도 · 연결 · 임무 · 비상 정지 · `hasLauncher` 포함) | 화재 출동과 열원 확인에 보낼 로봇 고르기 |
 
 ### 4.2 robot-service → inspection-service (S3)
 
@@ -432,7 +435,12 @@ inspection-service 는 결과를 저장하고(D2), 등급에 따라 경고를 �
 | --- | --- |
 | `GET /api/dashboard/overview` | `alerts` 를 경고 표에서 읽는다(모양은 지금 그대로). `incidents`(열린 사건), `launchMode`, 지점별 `grade` 추가 |
 | `GET /api/robots` · `/status` | `kind`, `poseQuality`, `docked`, `launcher`(`ready` · `remaining`), `lastClosureError` 추가 |
+| `GET /api/robots` · `/api/robots/{id}/status` · 내부 로봇 목록과 상세 | `estop`은 정지를 누른 사람·시각·전송 여부 `{"by", "at", "sent"}` 또는 `null`. `sent`는 마지막 `stop()` 전송이 성공했으면 `true`이고, 처음과 재시작 직후, 전송 실패(연결 끊김 등) 때는 `false`다. 실제 정지 여부를 뜻하지 않는다 |
+| `POST /api/robots/{id}/estop` | 즉시 정지 표시 후 재전송 중단과 정지 명령을 시도한다. 전송 실패 시 오류로 답해도 정지를 유지한다. 첫 전송 뒤에는 성공 여부와 관계없이 해제할 때까지 1초마다 다시 보낸다(다시 연결된 직후 등 로봇이 못 받는 경우 대비). 정지 상태로 재시작해도 같다 |
+| `POST /api/robots/{id}/estop/release` | 조종 가능 역할만 해제(대시보드 제외). 이미 해제됐어도 성공. `sent`가 `false`면 409, DB 삭제 실패 시 503으로 정지를 유지한다. 동시에 들어온 새 정지가 우선한다 |
 | `POST · PUT /api/admin/robots` | `config` 에 2.4 의 항목 |
+
+정지 중에는 새 점검·주행·회전·제어권 획득·투척을 거절한다(HTTP 409). 방향키 조종도 막는다. 취소·종료·제어권 반납·촬영·조회는 가능하다. 예약 점검은 대기열에 남고, 순찰 이어 가기는 기존 30분 이내에 해제되면 다시 시도한다.
 
 **게이트웨이 규칙에 더할 줄** (`application.yml`, 위에서부터 맞는 규칙)
 
@@ -608,6 +616,10 @@ CREATE TABLE actuator_command (                     -- 투척 명령: 한 번만
 );
 ```
 
+### robot-service (Flyway V7)
+
+`robot_estop`은 로봇별 마지막 정지 한 건(`robot_id` 기본 키, `stopped_by`, `stopped_at`)을 해제할 때까지 보관한다. 시작할 때 읽지 못하면 서비스를 시작하지 않는다. 저장 실패 시 메모리 정지를 유지하고 저장을 다시 시도한다.
+
 로봇 종류(`kind`)는 `robot.config` 에 둔다(표 변경 없음). analysis-service 는 표 변경이 없다(규칙은 inspection-service 가 갖는다).
 
 ---
@@ -619,19 +631,20 @@ CREATE TABLE actuator_command (                     -- 투척 명령: 한 번만
 ```
             ┌──────────────────────────── DISMISSED (오탐: 사람이 닫음 · 재판독이 정상)
             │
-DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비상 확인 ───────────────▶ LAUNCHING ─▶ LAUNCHED ─▶ RESOLVED
-                │                              ├─ APPROVAL ─▶ AWAITING_APPROVAL ─ 승인 ─▶ ┘            │
+DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 자동 투척 조건 충족 ───▶ LAUNCHING ─▶ LAUNCHED ─▶ RESOLVED
+                │                              ├─ 승인 필요 ▶ AWAITING_APPROVAL ─ 승인 ─▶ ┘            │
                 └─ 갈 수 없음 · 로봇 없음 ─▶ FAILED ◀── 투척 실패 ───────────────────────────────────────┘
 ```
 
 | 전이 | 누가 | 조건 · 하는 일 |
 | --- | --- | --- |
 | → `DETECTED` | 감지 보고(S3) | 등급이 비상일 때만 사건을 만든다. 열린 사건이 `incident.merge_radius_m` 안에 있으면 새로 만들지 않고 그 사건에 붙인다. 경고 `FIRE_DETECTED` 를 연다 |
-| `DETECTED` → `DISPATCHED` | 서버(자동) | 대응 로봇 고르기(설정된 로봇 또는 한가한 `INSPECTOR` 중 가까운 것) → 점검 중이면 그 작업 취소 요청 → 투척 위치 후보 받기(S2 standoff) → 출동 미션(`RESPONSE`) |
+| `DETECTED` → `DISPATCHED` | 서버(자동) | 같은 지도에서 활성화·연결된 ROSBRIDGE 로봇 중 `hasLauncher=true`인 대응 로봇 고르기 → 정지 중이면 `ESTOP_HELD`를 한 번 기록하고 같은 로봇의 해제(`ESTOP_RELEASED`)까지 대기(출동 제한 120초에서 제외) → 점검 중이면 그 작업 취소 요청 → 투척 위치 후보 받기(S2 standoff) → 출동 미션(`RESPONSE`) |
 | `DISPATCHED` → `ARRIVED` | 로봇 보고 `HOLDING` | `BLOCKED_NO_PATH` 면 다음 후보로 다시 보낸다. 후보가 없으면 `FAILED` |
+| `ARRIVED` · `AWAITING_APPROVAL` → `FAILED` | 서버 | 출동 작업이 끝났으면 재판독·오탐 처리·승인 알림보다 먼저 실패 처리한다. 끝난 작업의 승인은 409로 거절한다 |
 | `ARRIVED` → 재판독 | 서버 | 사진 받기(S2 snapshot) → 즉시 판독(C2, `THERMAL`). 안 보이면 `launch.search_steps` 번까지 다시 본다. **열원은 보이는데 조준 범위 밖이면**(로봇의 도착 방향 허용 오차 8.6° 가 조준 범위보다 크다) 그 각도만큼 제자리에서 돌리고(`POST /internal/missions/{id}/aim`, 오도메트리로 확인하며 회전) 다시 본다 — 최대 3번 |
-| 재판독 → `LAUNCHING` | 서버 | **모드 `AUTO`**: 재판독 = 비상이고, 대상이 `launch.aim_tolerance_deg` 안에 있으면 투척 명령(S2 actuate). 조건을 못 채우면 `AWAITING_APPROVAL` 로 넘긴다 |
-| 재판독 → `AWAITING_APPROVAL` | 서버 | **모드 `APPROVAL`**: 재판독 결과와 사진을 붙여 승인 요청. `launch.approval_remind_sec` 마다 다시 알린다 |
+| 재판독 → `LAUNCHING` | 서버 | **모드 `AUTO`**: 재판독이 비상이고, 사진으로 확인한 조준 오차가 `launch.aim_tolerance_deg` 안이면 투척 명령(S2 actuate). 실물 · 모의 · 시뮬레이션 모두 같은 조건이다. 정상은 오탐으로 닫고, 그 밖에 조건을 못 채우면 `AWAITING_APPROVAL` 로 넘긴다 |
+| 재판독 → `AWAITING_APPROVAL` | 서버 | `APPROVAL` 모드이거나 `AUTO`에서 승인이 필요하면 재판독 결과와 사진을 붙여 승인 요청. `launch.approval_remind_sec` 마다 다시 알린다 |
 | `AWAITING_APPROVAL` → `LAUNCHING` | 사용자(A3 approve) | 투척 명령 |
 | 재판독 → `DISMISSED` | 서버 | `launch.search_steps` 번을 다 봐도 정상(열원 없음)이면 오탐으로 닫는다 |
 | `LAUNCHING` → 투척 후 판독 | 로봇 보고 `ACTUATED` | 투척 후 한 번 더 판독해 `after_check` 에 남긴다. 정상이면 `RESOLVED` |
@@ -662,9 +675,11 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 
 **투척 위치 후보의 정면:** robot-service `Standoff` 가 대상 둘레 0.4m 안의 지도 벽 칸으로 벽의 방향(주성분)을 구해 그 수직을 정면으로 본다(벽 칸이 모자라면 설 수 있는 방향들의 평균). 순서는 사거리가 정확한 것 → 정면에서 벗어난 각도(10° 단위) → 로봇에 가까운 것.
 
-**도착 후 조준:** ① 판을 사진 가운데(`launch.aim_tolerance_deg` 안)에 맞추고(`AIM_CORRECTED`) ② 판 방향 라이다 거리를 재서 `launch.range_m` + 0.1m 와 3cm 넘게 다르면 앞뒤로 곧게 움직인다(`POST /internal/missions/{id}/advance` `{deltaM}`, 최대 2번, `DISTANCE_CORRECTED` — 주행의 도착 허용 오차 0.12m 때문) ③ 투척 기구가 카메라 옆에 달린 만큼(atan(`launch.offset_lateral_m` / `launch.range_m`)) 정해진 각도로 돈 뒤(`AIM_OFFSET`) ④ 사진으로 확인한다: 판이 사진 끝에 잘렸으면 잘리지 않은 쪽 끝과 ①에서 잰 판 폭으로 가운데를 계산하고, 기구 방향에서 1° 넘게 벗어나면 다시 돈다(최대 2번, `AIM_OFFSET_CORRECTED`). 제자리 회전 · 직진은 멈춘 뒤 0.4초 기다려 관성으로 더 움직인 만큼까지 재서 돌려준다.
+**도착 후 조준:** ① 판을 사진 가운데(`launch.aim_tolerance_deg` 안)에 맞추고(`AIM_CORRECTED`) ② 판 방향 라이다 거리를 재서 `launch.range_m` + 0.1m 와 3cm 넘게 다르면 앞뒤로 곧게 움직인다(`POST /internal/missions/{id}/advance` `{deltaM}`, 최대 2번, `DISTANCE_CORRECTED` — 주행의 도착 허용 오차 0.12m 때문) ③ 투척 기구가 카메라 옆에 달린 만큼(atan(`launch.offset_lateral_m` / `launch.range_m`)) 정해진 각도로 돈 뒤(`AIM_OFFSET`) ④ 사진으로 확인한다: 판이 사진 끝에 잘렸으면 잘리지 않은 쪽 끝과 ①에서 잰 판 폭으로 가운데를 계산하고, 기구 방향에서 1° 넘게 벗어나면 다시 돈다(최대 2번, `AIM_OFFSET_CORRECTED`). 제자리 회전 · 직진은 멈춘 뒤 0.4초 기다려 관성으로 더 움직인 만큼까지 재서 돌려준다. 마지막 투척 방향 오차와 조준 판정을 `incident.recheck`에 저장하며, 승인 화면은 이 값을 표시하고 사진에서 오차를 확인하지 못했을 때는 ‘사진으로 확인 못 함’으로 표시한다.
 
 **도착 후 판이 안 보일 때:** 두 번 본 뒤 왼쪽 15° → 오른쪽 15° 로 돌려 찾는다(`SEARCH_TURNED`). 그래도 못 찾거나 조준 범위 밖이면 승인 요청 사유에 "주의: … 승인하면 지금 방향으로 던짐"을 붙인다(자동 모드는 던지지 않는다).
+
+화재와 열원 확인 모두 투척 기구가 필요하다. 자동 선택은 비상 정지 중에도 `hasLauncher=true`인 로봇만 후보로 삼는다. 설정이나 사건에 지정됐거나 이미 해제를 기다리던 로봇은 미확인(`null`)이어도 비상 정지 해제를 기다린다. 대기 중이나 해제 뒤에 기구가 없다고 확인되면(`false`) 임시 선택만 풀고 설정·사건 지정은 유지한다. 출동 가능한 로봇이 없으면 일반 대기(`DISPATCH_HELD`)로 두고 제한 시간을 넘기면 실패로 끝낸다. 출동 목표를 보내기 직전에도 해당 어댑터의 기구 확인 여부를 검사한다.
 
 사건이 열려 있는 동안 대응 로봇의 예약 회차는 실행 버퍼에서 기다린다.
 
@@ -731,7 +746,7 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 한 번에 쏘는 수 · 기구 추가 값 | 설정 `launch.count`, `launch.params` | 1, `{}` |
 | 도착 후 찾기 횟수 · 회전 각 | 설정 `launch.search_steps`, `launch.search_step_deg` | 4, 20 |
 | 승인 재알림 간격 | 설정 `launch.approval_remind_sec` | 30 |
-| 출동시킬 로봇 | 설정 `incident.responder_robot_id`(비우면 자동 선택) | 비움 |
+| 출동시킬 로봇 | 설정 `incident.responder_robot_id`(비우면 투척 기구가 확인된 로봇 중 한가한 로봇 우선. 설정이나 사건에 지정된 로봇은 기구가 없어도 다른 로봇으로 대체하지 않음) | 비움 |
 | 가까운 감지를 한 사건으로 묶는 거리 | 설정 `incident.merge_radius_m` | 1.0 |
 | 투척 뒤 현장 감시 간격 · 종료 기준 | 설정 `incident.monitor_interval_sec`, `incident.monitor_clear_count` | 10, 2 |
 | 닫은 뒤에도 감지가 계속될 때 다시 여는 유예 | 설정 `incident.reopen_grace_sec` | 60 |
@@ -818,6 +833,8 @@ DETECTED ─▶ DISPATCHED ─▶ ARRIVED ─▶ [재판독] ─┬─ AUTO, 비
 | 터틀봇 카메라로 마커 · 대상 좌표 재기의 편차 | 재기 횟수, 지도에서 직접 찍기로 대체할지 |
 
 ### 지도 이름표
+
+로봇 목록과 상세의 `hasLauncher`는 기구 설정이 없는 실물(`physical=true`)이면 어댑터 유무나 기구 상태 수신과 관계없이 `false`다. 그 외에는 어댑터가 없으면 `null`, 어댑터가 있고 `launcher`가 `arduino` 또는 `mock`이면 `true`다. 나머지는 현재 어댑터가 유효한 `actuator_state`를 처음 받기 전까지 `null`, 받은 뒤에는 `true`다. `ready=false`도 유효한 상태다. 응답이 끊기거나 재연결해도 수신 이력은 유지되며, 어댑터가 새로 만들어지면 다시 확인한다. 구독만으로도 나타나는 토픽 이름은 판단에 쓰지 않는다.
 
 로봇 목록은 설정의 `map`(최대 64자)과 `physical`(실물 여부)을 제공한다. 시뮬레이션의 site·reference 지도는 모두 `sim`, Waffle Pi의 현재 지도는 `old_map`이다. 다시 스캔해 좌표 기준이 달라지면 새 이름을 지정한다.
 로봇 설정의 `physical`은 실물 여부를 표시하고 서버 자동 회전(진입 불가 사진 촬영 전 회전과 조준) 방식도 정한다. 불리언 `true`이면 전 방향 라이다로 확인한 뒤 돌고, 그 외에는 바로 돈다. 확인 후 회전을 시뮬레이션에서 시험하려면 `tb3-sim`의 **실물 로봇** 스위치를 잠깐 켠다. 사용자 방향키 조종은 워치독을 통해 동작한다.

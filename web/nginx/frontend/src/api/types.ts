@@ -40,6 +40,7 @@ export interface Pose { x: number; y: number; yaw: number }
 export interface ControlLease { kind: 'USER' | 'MISSION'; userId: number; login: string; since: string }
 
 export interface RobotSummary {
+  estop: { by: string; at: string; sent: boolean } | null;
   map: string | null;
   physical: boolean;
   robotId: number;
@@ -340,7 +341,7 @@ export type IncidentState =
   | 'RESOLVED' | 'DISMISSED' | 'FAILED';
 /** 도착 후 · 투척 후 로봇 카메라로 다시 본 결과 */
 export interface IncidentCheck {
-  grade?: Grade; value?: number; reason?: string; bearingDeg?: number; aimed?: boolean; attempt?: number; at?: string; bbox?: number[];
+  grade?: Grade; value?: number; reason?: string; bearingDeg?: number; launcherBearingDeg?: number; aimed?: boolean; attempt?: number; at?: string; bbox?: number[];
 }
 export interface IncidentEvent {
   event_id: number; source: 'USER' | 'ROBOT' | 'SYSTEM'; type: string; detail: Record<string, unknown>;
@@ -489,6 +490,7 @@ export interface Api {
   acquireControl(id: number): Promise<ControlLease>;
   releaseControl(id: number): Promise<void>;
   estop(id: number): Promise<void>;
+  releaseEstop(id: number): Promise<void>;
   adminRobots(): Promise<RobotSummary[]>;
   saveRobot(r: { robotId?: number; code?: string; name: string; adapterType: string; config: unknown; enabled: boolean }): Promise<RobotSummary>;
   revokeControl(id: number): Promise<void>;

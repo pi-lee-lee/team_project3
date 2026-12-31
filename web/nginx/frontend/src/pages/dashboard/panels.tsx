@@ -70,6 +70,7 @@ function Kpi({ d, open }: PanelProps) {
 
 // ------------------------------------------------------------------ 로봇
 export function robotActivity(r: RobotStatus) {
+  if (r.estop) return ['비상 정지', 'red'];
   if (!r.enabled) return ['사용 안 함', 'gray'];
   if (!r.connected) return ['연결 끊김', 'red'];
   if (r.mission) return [`점검 중 · 작업 #${r.mission.missionId}`, 'blue'];
@@ -88,7 +89,7 @@ function Robots({ d, open }: PanelProps) {
             <span className={`dz-avatar ${tone}`}><Icon name="cpu" size={24} /></span>
             <span className="grow">
               <b>{r.code}</b> <span className="dim">{r.name}</span>
-              <span className="line"><Dot tone={tone} />{text}</span>
+              <span className="line" style={r.estop ? { color: 'var(--red)' } : undefined}><Dot tone={tone} />{text}</span>
             </span>
             <span className="robot-meta">
               <span><Icon name="battery" size={16} />{r.batteryPercent != null ? `${Math.round(r.batteryPercent)}%` : '-'}</span>

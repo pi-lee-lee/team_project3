@@ -316,7 +316,11 @@ public class ScheduleService {
                     finish(p, "FAILED", null, w.reason(), done);
                     continue;
                 }
-                execute(s, p, done);
+                if (!execute(s, p, done)) {
+                    // robotWait 직후 작업을 만들기 전에 정지한 경우에도 순서를 유지한다.
+                    q.addFirst(p);
+                    break;
+                }
             }
             if (q != null && q.isEmpty()) {
                 buffer.remove(robotId, q);
@@ -329,6 +333,7 @@ public class ScheduleService {
         try {
             JsonNode r = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
             if (r == null) return new Wait("로봇 상태를 알 수 없습니다", false);
+            if (r.hasNonNull("estop")) return new Wait("비상 정지 해제를 기다립니다", false);
             if (!r.path("enabled").asBoolean(true)) return new Wait("로봇이 사용 중지 상태입니다", false);
             if (!r.path("connected").asBoolean()) return new Wait("로봇과 연결되어 있지 않습니다", false);
             if (r.hasNonNull("mission") && !r.path("mission").isEmpty()) {
@@ -345,7 +350,7 @@ public class ScheduleService {
         }
     }
 
-    private void execute(Map<String, Object> s, Pending p, Map<Long, Map<String, Object>> done) {
+    private boolean execute(Map<String, Object> s, Pending p, Map<Long, Map<String, Object>> done) {
         long delay = Math.max(0, Duration.between(p.planned, Instant.now()).toSeconds());
         boolean late = delay >= 60;
         try {
@@ -359,11 +364,15 @@ public class ScheduleService {
             var d = tasks.create(user, p.robotId, ids.stream().map(Number::longValue).toList(), note, null, p.scheduleId);
             String reason = late ? (delay / 60) + "분 지연 실행" + (p.waitReason == null ? "" : " — " + p.waitReason) : null;
             finish(p, "CREATED", ((Number) d.get("task_id")).longValue(), reason, done);
+        } catch (TaskService.RobotStopped e) {
+            p.waitReason = e.getReason();
+            return false;
         } catch (ResponseStatusException e) {
             finish(p, "FAILED", null, e.getReason(), done);
         } catch (Exception e) {
             finish(p, "FAILED", null, String.valueOf(e.getMessage()), done);
         }
+        return true;
     }
 
     private void finish(Pending p, String outcome, Long taskId, String reason, Map<Long, Map<String, Object>> done) {

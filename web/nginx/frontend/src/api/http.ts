@@ -106,6 +106,7 @@ export const httpApi: Api = {
   acquireControl: (id) => post(`/api/robots/${id}/control/acquire`),
   releaseControl: (id) => post(`/api/robots/${id}/control/release`),
   estop: (id) => post(`/api/robots/${id}/estop`),
+  releaseEstop: (id) => post(`/api/robots/${id}/estop/release`),
   adminRobots: () => get('/api/admin/robots'),
   launchFire: (robotId) => post(`/api/admin/launch-test/robots/${robotId}/fire`),
   launchShots: (robotId) => get(`/api/admin/launch-test/robots/${robotId}/shots`),

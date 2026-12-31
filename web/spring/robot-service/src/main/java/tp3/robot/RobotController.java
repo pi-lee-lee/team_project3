@@ -3,6 +3,8 @@ package tp3.robot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -27,15 +29,21 @@ import java.util.Set;
 @RestController
 public class RobotController {
 
+    private static final Logger log = LoggerFactory.getLogger(RobotController.class);
+    private static final Set<String> LAUNCHERS = Set.of("mock", "arduino");
     private final RobotRepository repo;
     private final RobotRegistry registry;
+    private final EstopService estops;
     private final ControlService control;
     private final MissionService missions;
+    private final ActuatorService actuators;
     private final KeepoutService keepout;
     private final ObjectMapper om = new ObjectMapper();
 
     public RobotController(RobotRepository repo, RobotRegistry registry, ControlService control, MissionService missions,
-                           KeepoutService keepout) {
+                           KeepoutService keepout, ActuatorService actuators, EstopService estops) {
+        this.estops = estops;
+        this.actuators = actuators;
         this.keepout = keepout;
         this.repo = repo;
         this.registry = registry;
@@ -191,7 +199,27 @@ public class RobotController {
     /** 비상 정지는 모든 로그인 사용자가 쓸 수 있다. */
     @PostMapping({"/api/robots/{id}/estop", "/api/admin/robots/{id}/estop"})
     public Map<String, Object> estop(@PathVariable long id, HttpServletRequest req) {
-        return missions.emergencyStop(id, CurrentUser.from(req).login());
+        String by = CurrentUser.from(req).login();
+        var stop = estops.mark(id, by);
+        RuntimeException retryFailure = null;
+        try {
+            actuators.stopRetries(id);
+        } catch (RuntimeException e) {
+            retryFailure = e;
+        }
+        try {
+            return missions.emergencyStop(id, stop);
+        } finally {
+            estops.complete(id, stop);
+            // 중단 실패 로그도 주행 정지 시도 뒤에 남긴다.
+            if (retryFailure != null) log.error("로봇 {} 재전송 중단 실패", id, retryFailure);
+        }
+    }
+
+    @PostMapping("/api/robots/{id}/estop/release")
+    public Map<String, Object> releaseEstop(@PathVariable long id) {
+        estops.release(id);
+        return Map.of("stopped", false);
     }
 
     // ------------------------------------------------------------- 관리자
@@ -251,7 +279,7 @@ public class RobotController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지도 이름은 양쪽 공백 없이 64자 이내로 입력하세요");
         if (c.has("physical") && !c.path("physical").isBoolean())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "실물 여부는 참 또는 거짓이어야 합니다");
-        if (c.has("launcher") && !Set.of("mock", "arduino").contains(c.path("launcher").asText()))
+        if (c.has("launcher") && !LAUNCHERS.contains(c.path("launcher").asText()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "launcher는 \"arduino\"(실물 기구) 또는 \"mock\"(모의)만 지정할 수 있습니다");
         return c.toString();
     }
@@ -270,8 +298,10 @@ public class RobotController {
         m.put("name", r.name());
         m.put("adapterType", r.adapterType());
         m.put("enabled", r.enabled());
+        m.put("estop", estops.info(r.robotId()));
         RobotAdapter a = registry.adapterOrNull(r.robotId());
         m.put("connected", a != null && a.state().connected());
+        m.put("hasLauncher", a == null ? null : a.hasLauncher());
         var lease = control.holder(r.robotId());
         m.put("control", lease == null ? null : lease.view());
         m.put("mission", missions.active(r.robotId()));
@@ -279,6 +309,13 @@ public class RobotController {
             JsonNode cfg = om.readTree(r.config());
             m.put("map", cfg.path("map").textValue());
             m.put("physical", cfg.path("physical").asBoolean(false));
+            boolean configured = LAUNCHERS.contains(cfg.path("launcher").asText());
+            // 기구 설정이 없는 실물은 어댑터가 없어도 비상 정지 해제를 기다릴 대상이 아니다.
+            if (!configured && cfg.path("physical").booleanValue()) {
+                m.put("hasLauncher", false);
+            } else if (a != null && "MOCK".equals(r.adapterType()) && configured) {
+                m.put("hasLauncher", true);
+            }
             if (withConfig) m.put("config", cfg);
         } catch (Exception e) {
             m.put("map", null);

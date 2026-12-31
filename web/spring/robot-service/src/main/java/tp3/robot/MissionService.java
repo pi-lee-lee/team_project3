@@ -16,6 +16,7 @@ import tp3.robot.adapter.RobotAdapter;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 미션 실행: 출발 전 검사 → 지점마다 (이동 → 도착 → 촬영) → 완료.
@@ -69,9 +71,11 @@ public class MissionService {
 
     private final RobotRepository repo;
     private final RobotRegistry registry;
+    private final EstopService estops;
     private final ControlService control;
     private final ObjectMapper om = new ObjectMapper();
     private final Map<Long, Running> runningByRobot = new ConcurrentHashMap<>();
+    private final Map<Long, AtomicLong> stopCounts = new ConcurrentHashMap<>();
     /** 관제 화면 지도 모드에서 사용자가 찍은 목적지(점검 작업과 별개). 로봇별 최근 상태. */
     private final Map<Long, Map<String, Object>> manualGoals = new ConcurrentHashMap<>();
 
@@ -86,7 +90,8 @@ public class MissionService {
     static final long HOLD_MAX_MS = 60_000;
     private final ExecutorService pool = Executors.newCachedThreadPool();
 
-    public MissionService(RobotRepository repo, RobotRegistry registry, ControlService control) {
+    public MissionService(RobotRepository repo, RobotRegistry registry, ControlService control, EstopService estops) {
+        this.estops = estops;
         this.repo = repo;
         this.registry = registry;
         this.control = control;
@@ -103,7 +108,7 @@ public class MissionService {
                     Map.of("reason", "로봇 서비스가 재시작되어 실행 결과를 알 수 없습니다. 로봇 상태를 확인하세요"));
             try {
                 var a = registry.adapterOrNull(m.robotId());
-                if (a != null) {
+                if (a != null && !estops.stopped(m.robotId())) {
                     a.stop();
                 }
             } catch (Exception ignored) {
@@ -114,6 +119,9 @@ public class MissionService {
 
     // ------------------------------------------------------------- 요청
     public synchronized Map<String, Object> submit(long missionId, long robotId, String map, String kind, List<Waypoint> waypoints) {
+        AtomicLong stops = stopCounts.computeIfAbsent(robotId, id -> new AtomicLong());
+        long before = stops.get();
+        estops.check(robotId);
         boolean response = "RESPONSE".equals(kind);
         var existing = repo.mission(missionId);
         if (existing.isPresent()) {
@@ -143,6 +151,8 @@ public class MissionService {
         }
         Running run = new Running(missionId, robotId);
         runningByRobot.put(robotId, run);
+        // DB 등록 중에는 진행 목록에 없어 비상 정지 표시를 놓칠 수 있다.
+        if ((stops.get() != before || estops.stopped(robotId)) && !run.cancelRequested) markCancelled(run, "등록 중 비상 정지");
         event(missionId, "ACCEPTED", Map.of("robotId", robotId, "points", waypoints.size()));
         if (response) {
             pool.submit(() -> executeResponse(run, adapter, waypoints));
@@ -161,28 +171,74 @@ public class MissionService {
         if (run == null || run.missionId != missionId) {
             return Map.of("applied", false, "state", m.state());
         }
-        run.cancelRequested = true;
-        run.cancelReason = reason;
+        markCancelled(run, reason);
         String g = run.currentGoal;
         try {
             registry.adapter(m.robotId()).cancelGoal(g == null ? "*" : g);
         } catch (Exception e) {
             log.warn("cancel send failed: {}", e.toString());
         }
-        run.waits.values().forEach(f -> f.complete(new RobotAdapter.GoalStatus(g, "CANCELED", reason)));
-        run.finish.complete(new String[]{"CANCELLED", reason});
+        completeCancellation(run, reason);
         return Map.of("applied", true, "state", "CANCELLING");
     }
 
-    /** 비상 정지: 진행 중 미션 취소 + 사용자 제어권 회수 + 정지 명령. */
-    public Map<String, Object> emergencyStop(long robotId, String by) {
-        Running run = runningByRobot.get(robotId);
-        if (run != null) {
-            cancel(run.missionId, "비상 정지 (" + by + ")");
-            event(run.missionId, "EMERGENCY_STOP", Map.of("by", by));
+    private static void markCancelled(Running run, String reason) {
+        run.cancelReason = reason;
+        run.cancelRequested = true;
+    }
+
+    private static void completeCancellation(Running run, String reason) {
+        try {
+            run.waits.forEach((id, f) -> f.complete(new RobotAdapter.GoalStatus(id, "CANCELED", reason)));
+        } finally {
+            run.finish.complete(new String[]{"CANCELLED", reason});
         }
-        control.revoke(robotId);
-        registry.adapter(robotId).stop();
+    }
+
+    /** 비상 정지: 메모리에 취소를 표시하고 DB 조회나 미션 잠금 없이 정지부터 보낸다. */
+    public Map<String, Object> emergencyStop(long robotId, EstopService.Stop stop) {
+        String by = stop.info.by();
+        AtomicLong stops = stopCounts.get(robotId);
+        if (stops != null) stops.incrementAndGet();
+        Running run = runningByRobot.get(robotId);
+        String reason = "비상 정지 (" + by + ")";
+        if (run != null) markCancelled(run, reason);
+        RuntimeException manualFailure = null;
+        try {
+            markManualCancelled(robotId, reason);
+        } catch (RuntimeException e) {
+            manualFailure = e;   // 로그도 정지 전송 뒤에 남긴다.
+        }
+
+        RuntimeException stopFailure = null;
+        try {
+            registry.adapter(robotId).stop();
+            stop.attempted(true);
+        } catch (RuntimeException e) {
+            stop.attempted(false);  // 뒤의 DB 기록이 지연돼도 정지 재전송을 시작한다.
+            stopFailure = e;
+        }
+        if (manualFailure != null) log.warn("로봇 {} 지도 이동 취소 표시 실패", robotId, manualFailure);
+        if (run != null) {
+            try {
+                completeCancellation(run, reason);
+            } catch (RuntimeException e) {
+                log.warn("미션 {} 비상 정지 후 대기 해제 실패", run.missionId, e);
+            }
+        }
+        try {
+            control.revoke(robotId);
+        } catch (RuntimeException e) {
+            log.warn("로봇 {} 비상 정지 후 제어권 회수 실패", robotId, e);
+        }
+        if (run != null) {
+            try {
+                event(run.missionId, "EMERGENCY_STOP", Map.of("by", by));
+            } catch (RuntimeException e) {
+                log.warn("미션 {} 비상 정지 기록 실패", run.missionId, e);
+            }
+        }
+        if (stopFailure != null) throw stopFailure;
         return Map.of("stopped", true, "missionCancelled", run != null);
     }
 
@@ -247,8 +303,9 @@ public class MissionService {
                         boolean checkClearance = registry.checkBeforeTurn(run.robotId);
                         String turnBlocked = checkClearance ? turnBlockedReason(a) : null;
                         if (turnBlocked == null) {
-                            turnBlocked = faceToward(a, wp.x(), wp.y(), checkClearance);
+                            turnBlocked = faceToward(run, a, wp.x(), wp.y(), checkClearance);
                         }
+                        if (run.cancelRequested) break;
                         if (turnBlocked != null) {
                             log.info("미션 {} 로봇 {}: {}. 진입 불가 사진을 현재 방향에서 촬영합니다",
                                     id, run.robotId, turnBlocked);
@@ -423,6 +480,7 @@ public class MissionService {
         if (run == null || run.missionId != missionId || !run.holding) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "투척 위치에서 대기 중인 미션이 아닙니다");
         }
+        estops.check(run.robotId);
         RobotAdapter a = registry.adapter(run.robotId);
         boolean checkClearance = registry.checkBeforeTurn(run.robotId);
         if (checkClearance) {
@@ -445,6 +503,7 @@ public class MissionService {
         if (run == null || run.missionId != missionId || !run.holding) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "투척 위치에서 대기 중인 미션이 아닙니다");
         }
+        estops.check(run.robotId);
         RobotAdapter a = registry.adapter(run.robotId);
         var start = a.state().pose();
         if (start == null) {
@@ -511,6 +570,9 @@ public class MissionService {
      * 감지 직후 열화상 판을 사진 가운데에 두고 라이다로 거리를 재려고 쓴다. 조종 중(제어권)이면 돌리지 않는다.
      */
     public Map<String, Object> turnIdle(long robotId, double deltaRad) {
+        AtomicLong stops = stopCounts.computeIfAbsent(robotId, id -> new AtomicLong());
+        long before = stops.get();
+        estops.check(robotId);
         if (runningByRobot.containsKey(robotId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇이 미션을 수행 중입니다");
         }
@@ -526,7 +588,10 @@ public class MissionService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
             }
         }
-        return rotate(a, deltaRad, () -> runningByRobot.containsKey(robotId), checkClearance, "로봇 " + robotId);
+        var result = rotate(a, deltaRad, () -> stops.get() != before || estops.stopped(robotId) || runningByRobot.containsKey(robotId),
+                checkClearance, "로봇 " + robotId);
+        estops.check(robotId);  // 정지로 끊긴 회전을 위치 재기 완료로 세지 않는다.
+        return result;
     }
 
     /** 오도메트리 방향이 target 만큼 바뀔 때까지 제자리 회전(최대 8초, 한 번에 최대 약 34°). 실제로 돈 각도를 돌려준다. */
@@ -554,7 +619,9 @@ public class MissionService {
                 if (Math.abs(left) < 0.02) {
                     break;
                 }
+                if (cancelled.getAsBoolean()) break;
                 a.teleop(0, Math.signum(left) * Math.max(0.12, Math.min(0.4, Math.abs(left) * 1.5)));
+                if (cancelled.getAsBoolean()) break;
                 Thread.sleep(100);
             }
         } catch (InterruptedException e) {
@@ -600,6 +667,12 @@ public class MissionService {
         return run == null ? null : run.missionId;
     }
 
+    /** 종료·취소 요청을 받으면 목록에서 빠지기 전에도 진행 중으로 보지 않는다. */
+    public boolean isHoldingMission(long robotId, long missionId) {
+        Running run = runningByRobot.get(robotId);
+        return run != null && run.missionId == missionId && run.holding && !run.cancelRequested && !run.finish.isDone();
+    }
+
     /** 미션의 사건 기록을 보고한다(outbox 경유). */
     public void report(long missionId, String type, Map<String, ?> detail) {
         event(missionId, type, detail);
@@ -628,10 +701,8 @@ public class MissionService {
         return p;
     }
 
-    private RobotAdapter.GoalStatus goTo(Running run, RobotAdapter a, String goalId, Waypoint wp) throws Exception {
-        CompletableFuture<RobotAdapter.GoalStatus> done = new CompletableFuture<>();
-        run.waits.put(goalId, done);
-        run.currentGoal = goalId;
+    private void waitForRoute(Running run, RobotAdapter a, String goalId, Waypoint wp) throws InterruptedException {
+        if (run.cancelRequested) return;
         long held = System.currentTimeMillis();
         boolean yielding = yields(run.robotId);
         while (!run.cancelRequested) {
@@ -646,7 +717,7 @@ public class MissionService {
                 who = p == null ? null : routeConflict(run.robotId, p.x(), p.y(), wp.x(), wp.y());
                 why = "route";
             }
-            if (who == null) {
+            if (who == null || run.cancelRequested) {
                 break;
             }
             if (waited % 10_000 < 1000) {
@@ -654,22 +725,52 @@ public class MissionService {
             }
             Thread.sleep(1000);
         }
-        long start = System.currentTimeMillis();
+    }
+
+    /** 전송과 취소가 엇갈리면 먼저 보낸 취소가 목표보다 일찍 도착했을 수 있다. */
+    private static boolean sendMissionGoal(Running run, RobotAdapter a, String goalId, Waypoint wp) {
+        if (run.cancelRequested) return false;
         try {
-            reserve(run.robotId, wp.x(), wp.y());
             a.sendGoal(goalId, wp.x(), wp.y(), wp.yaw(), wp.exitZone());
+        } finally {
+            if (run.cancelRequested) cancelSentGoal(a, goalId);
+        }
+        return !run.cancelRequested;
+    }
+
+    private static void cancelSentGoal(RobotAdapter a, String goalId) {
+        try {
+            a.cancelGoal(goalId);
+        } catch (RuntimeException e) {
+            log.warn("전송 직후 목표 {} 취소 실패", goalId, e);
+        }
+    }
+
+    private RobotAdapter.GoalStatus goTo(Running run, RobotAdapter a, String goalId, Waypoint wp) throws Exception {
+        CompletableFuture<RobotAdapter.GoalStatus> done = new CompletableFuture<>();
+        run.waits.put(goalId, done);
+        run.currentGoal = goalId;
+        try {
+            waitForRoute(run, a, goalId, wp);
+            if (run.cancelRequested) return new RobotAdapter.GoalStatus(goalId, "CANCELED", run.cancelReason);
+            long start = System.currentTimeMillis();
+            reserve(run.robotId, wp.x(), wp.y(), null);
+            if (!sendMissionGoal(run, a, goalId, wp)) {
+                return new RobotAdapter.GoalStatus(goalId, "CANCELED", run.cancelReason);
+            }
             // 목표 메시지가 유실될 수 있으므로 ACTIVE 응답이 올 때까지 같은 목표를 다시 보낸다.
             // 로봇 측은 같은 goalId 를 새 목표로 취급하지 않는다.
             while (true) {
                 try {
                     return done.get(3, TimeUnit.SECONDS);
                 } catch (TimeoutException te) {
+                    if (run.cancelRequested) return new RobotAdapter.GoalStatus(goalId, "CANCELED", run.cancelReason);
                     if (System.currentTimeMillis() - start > GOAL_TIMEOUT_MS) {
                         a.cancelGoal(goalId);
                         return new RobotAdapter.GoalStatus(goalId, "ABORTED", "시간 초과", "TIMEOUT", false, 0);
                     }
-                    if (!run.activeSeen.containsKey(goalId)) {
-                        a.sendGoal(goalId, wp.x(), wp.y(), wp.yaw(), wp.exitZone());
+                    if (!run.activeSeen.containsKey(goalId) && !sendMissionGoal(run, a, goalId, wp)) {
+                        return new RobotAdapter.GoalStatus(goalId, "CANCELED", run.cancelReason);
                     }
                 }
             }
@@ -682,6 +783,9 @@ public class MissionService {
 
     // ------------------------------------------------------------- 지도에서 찍은 목적지로 이동 (제어권 필요)
     public Map<String, Object> goTo(long robotId, long userId, double x, double y, double yaw) {
+        AtomicLong stops = stopCounts.computeIfAbsent(robotId, id -> new AtomicLong());
+        long before = stops.get();
+        estops.check(robotId);
         if (runningByRobot.containsKey(robotId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "점검 작업 중에는 지도 이동을 할 수 없습니다");
         }
@@ -696,28 +800,55 @@ public class MissionService {
         }
         cancelManual(robotId);
         String goalId = "manual-" + java.util.UUID.randomUUID();
-        Map<String, Object> g = new ConcurrentHashMap<>(Map.of("goalId", goalId, "x", x, "y", y, "yaw", yaw,
-                "state", "SENT", "reason", ""));
+        Map<String, Object> g = Map.of("goalId", goalId, "x", x, "y", y, "yaw", yaw,
+                "state", "SENT", "reason", "");
         manualGoals.put(robotId, g);
+        if (stops.get() != before || estops.stopped(robotId)) {
+            manualGoals.replace(robotId, g, manualState(g, "CANCELED", "비상 정지"));
+            return manualGoals.get(robotId);
+        }
         RobotAdapter.Pose from = adapter.mapView().pose();
         String who = yields(robotId) ? routeConflict(robotId, from.x(), from.y(), x, y) : null;
         if (who != null) {                  // 다른 로봇 경로와 겹침: 보류했다가 releaseHeld 가 보낸다
-            g.put("state", "HELD");
-            g.put("heldSince", System.currentTimeMillis());
-            g.put("reason", who + " 경로와 겹쳐 대기 중");
+            var held = manualState(g, "HELD", who + " 경로와 겹쳐 대기 중");
+            held.put("heldSince", System.currentTimeMillis());
+            manualGoals.replace(robotId, g, held);
             control.touch(robotId, userId);
-            return g;
+            return manualGoals.get(robotId);
         }
         try {
-            adapter.sendGoal(goalId, x, y, yaw);
-            reserve(robotId, x, y);
+            sendManualGoal(robotId, adapter, g, x, y, yaw);
         } catch (RuntimeException e) {
-            g.put("state", "ABORTED");
-            g.put("reason", "로봇으로 목표를 전송하지 못했습니다");
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "로봇으로 목표를 전송하지 못했습니다", e);
         }
         control.touch(robotId, userId);
-        return g;
+        return manualGoals.get(robotId);
+    }
+
+    // 공개한 지도 목표는 직접 수정하지 않고 상태와 사유를 함께 교체한다.
+    private static Map<String, Object> manualState(Map<String, Object> g, String state, String reason) {
+        var next = new HashMap<>(g);
+        next.put("state", state);
+        next.put("reason", reason);
+        return next;
+    }
+
+    private void sendManualGoal(long robotId, RobotAdapter adapter, Map<String, Object> g,
+                                double x, double y, double yaw) {
+        String goalId = (String) g.get("goalId");
+        if (manualGoals.get(robotId) != g) return;
+        try {
+            adapter.sendGoal(goalId, x, y, yaw);
+        } catch (RuntimeException e) {
+            manualGoals.replace(robotId, g, manualState(g, "ABORTED", "로봇으로 목표를 전송하지 못했습니다"));
+            throw e;
+        } finally {
+            var current = manualGoals.get(robotId);
+            if (!goalId.equals(current.get("goalId")) || "CANCELED".equals(current.get("state"))) {
+                cancelSentGoal(adapter, goalId);
+            }
+        }
+        reserve(robotId, x, y, goalId);
     }
 
     private String mapOf(long robotId) {
@@ -815,7 +946,7 @@ public class MissionService {
         }).orElse(false);
     }
 
-    private void reserve(long robotId, double tx, double ty) {
+    private void reserve(long robotId, double tx, double ty, String manualId) {
         String map = mapOf(robotId);
         RobotAdapter.Pose p = null;
         try {
@@ -824,7 +955,17 @@ public class MissionService {
             // 위치 없음
         }
         if (map != null) {
-            reservations.put(robotId, new Reservation(map, p == null ? tx : p.x(), p == null ? ty : p.y(), tx, ty));
+            var next = new Reservation(map, p == null ? tx : p.x(), p == null ? ty : p.y(), tx, ty);
+            if (manualId == null) {
+                reservations.put(robotId, next);
+                return;
+            }
+            // 전송 중 취소·종료된 지도 목표의 예약을 되살리지 않는다.
+            reservations.compute(robotId, (id, previous) -> {
+                var current = manualGoals.get(id);
+                return manualId.equals(current.get("goalId")) && Set.of("SENT", "ACTIVE").contains(current.get("state"))
+                        ? next : previous;
+            });
         }
     }
 
@@ -855,17 +996,16 @@ public class MissionService {
             }
             String who = p == null ? null : routeConflict(robotId, p.x(), p.y(), x, y);
             if (who != null && System.currentTimeMillis() - since < HOLD_MAX_MS) {
-                g.put("reason", who + " 경로와 겹쳐 대기 중 (" + (System.currentTimeMillis() - since) / 1000 + "초)");
+                manualGoals.replace(robotId, g, manualState(g, "HELD",
+                        who + " 경로와 겹쳐 대기 중 (" + (System.currentTimeMillis() - since) / 1000 + "초)"));
                 continue;
             }
+            var sent = manualState(g, "SENT", who == null ? "" : "대기 시간 초과로 전송(로봇끼리 비킴)");
+            if (!manualGoals.replace(robotId, g, sent)) continue;
             try {
-                adapter.sendGoal(String.valueOf(g.get("goalId")), x, y, yaw);
-                reserve(robotId, x, y);
-                g.put("state", "SENT");
-                g.put("reason", who == null ? "" : "대기 시간 초과로 전송(로봇끼리 비킴)");
+                sendManualGoal(robotId, adapter, sent, x, y, yaw);
             } catch (RuntimeException ex) {
-                g.put("state", "ABORTED");
-                g.put("reason", "로봇으로 목표를 전송하지 못했습니다");
+                log.warn("로봇 {} 보류 목표 전송 실패", robotId, ex);
             }
         }
     }
@@ -895,20 +1035,26 @@ public class MissionService {
         return Map.of("x", x, "y", y, "yaw", yaw, "sent", true);
     }
 
-    public void cancelManual(long robotId) {
-        Map<String, Object> g = manualGoals.get(robotId);
-        if (g != null && "HELD".equals(g.get("state"))) {
-            g.put("state", "CANCELED");
-            return;
-        }
-        if (g != null && Set.of("SENT", "ACTIVE").contains(String.valueOf(g.get("state")))) {
+    /** 보류 해제와 겹치면 새 상태로 다시 시도한다. 이미 전송 중인 목표만 취소 전송이 필요하다. */
+    private String markManualCancelled(long robotId, String reason) {
+        while (true) {
+            var g = manualGoals.get(robotId);
+            if (g == null || !Set.of("HELD", "SENT", "ACTIVE").contains(g.get("state"))) return null;
+            if (!manualGoals.replace(robotId, g, manualState(g, "CANCELED", reason))) continue;
+            if ("HELD".equals(g.get("state"))) return null;
             reservations.remove(robotId);
+            return (String) g.get("goalId");
+        }
+    }
+
+    public void cancelManual(long robotId) {
+        String goalId = markManualCancelled(robotId, "취소 요청");
+        if (goalId != null) {
             try {
-                registry.adapter(robotId).cancelGoal(String.valueOf(g.get("goalId")));
+                registry.adapter(robotId).cancelGoal(goalId);
             } catch (Exception ignored) {
                 // 연결이 끊긴 경우
             }
-            g.put("state", "CANCELED");
         }
     }
 
@@ -918,16 +1064,17 @@ public class MissionService {
 
     private void onGoalStatus(long robotId, RobotAdapter.GoalStatus s) {
         if (s.goalId() != null && s.goalId().startsWith("manual-")) {
-            Map<String, Object> g = manualGoals.get(robotId);
-            if (g != null && s.goalId().equals(g.get("goalId"))) {
+            while (true) {
+                var g = manualGoals.get(robotId);
+                if (g == null || !s.goalId().equals(g.get("goalId")) || "CANCELED".equals(g.get("state"))) return;
+                var next = manualState(g, s.state(), s.reason() == null ? "" : s.reason());
+                next.put("code", s.code() == null ? "" : s.code());
+                if (!manualGoals.replace(robotId, g, next)) continue;
                 if (!Set.of("SENT", "ACTIVE").contains(s.state())) {
                     reservations.remove(robotId);
                 }
-                g.put("state", s.state());
-                g.put("reason", s.reason() == null ? "" : s.reason());
-                g.put("code", s.code() == null ? "" : s.code());
+                return;
             }
-            return;
         }
         Running run = runningByRobot.get(robotId);
         if (run == null || s.goalId() == null) {
@@ -957,11 +1104,13 @@ public class MissionService {
      * 각 회차의 목표 방향은 지도에서 구하고, 회전 중에는 연속적인 오도메트리 각도로 남은 회전을 추적한다.
      * 위치를 모르거나 라이다 확인을 통과하지 못하면 회전을 멈추고 이유를 돌려준다.
      */
-    private static String faceToward(RobotAdapter a, double tx, double ty, boolean checkClearance) throws InterruptedException {
+    private static String faceToward(Running run, RobotAdapter a, double tx, double ty, boolean checkClearance) throws InterruptedException {
         final long STILL_MS = 800;
         try {
             for (int round = 0; round < 3; round++) {
-                waitStill(a, STILL_MS, 5000);
+                if (run.cancelRequested) return null;
+                waitStill(run, a, STILL_MS, 5000);
+                if (run.cancelRequested) return null;
                 RobotAdapter.Pose mapPose = a.mapView().pose();
                 if (mapPose == null) {
                     return "최근 지도 위치 없음";
@@ -980,6 +1129,7 @@ public class MissionService {
                 double targetOdomYaw = startOdom.yaw() + turn;
                 long end = System.currentTimeMillis() + 8000;
                 while (System.currentTimeMillis() < end) {
+                    if (run.cancelRequested) return null;
                     if (checkClearance) {
                         String reason = turnBlockedReason(a);
                         if (reason != null) return reason;
@@ -993,7 +1143,9 @@ public class MissionService {
                     if (Math.abs(err) < 0.08) {
                         break;
                     }
+                    if (run.cancelRequested) return null;
                     a.teleop(0, Math.copySign(Math.max(0.2, Math.min(0.6, Math.abs(err))), err));
+                    if (run.cancelRequested) return null;
                     Thread.sleep(100);
                 }
                 a.teleop(0, 0);
@@ -1019,11 +1171,12 @@ public class MissionService {
     }
 
     /** 로봇 방향이 stillMs 동안 0.03rad 넘게 바뀌지 않을 때까지 기다린다(최대 maxMs). */
-    private static void waitStill(RobotAdapter a, long stillMs, long maxMs) throws InterruptedException {
+    private static void waitStill(Running run, RobotAdapter a, long stillMs, long maxMs) throws InterruptedException {
         long end = System.currentTimeMillis() + maxMs, since = System.currentTimeMillis();
         RobotAdapter.Pose last = a.state().pose();
-        while (System.currentTimeMillis() < end) {
+        while (!run.cancelRequested && System.currentTimeMillis() < end) {
             Thread.sleep(150);
+            if (run.cancelRequested) return;
             RobotAdapter.Pose p = a.state().pose();
             if (p == null || last == null) {
                 return;

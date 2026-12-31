@@ -312,11 +312,18 @@ public class IncidentService {
                 ORDER BY i.incident_id""").query().listOfRows()) {
             long id = num(r.get("incident_id"));
             long taskId = num(r.get("task_id"));
+            long robotId = num(r.get("responder_id"));
+            JsonNode rb;
+            try {
+                rb = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
+            } catch (Exception e) {
+                continue;
+            }
+            if (rb == null || rb.hasNonNull("estop")) continue;
             if (!settings.get("patrol.resume").asBoolean(true)) {
                 event(id, "SYSTEM", "PATROL_RESUME_SKIPPED", Map.of("reason", "설정(patrol.resume)이 꺼져 있음"), null);
                 continue;
             }
-            long robotId = num(r.get("responder_id"));
             if (!TaskService.TERMINAL.contains(String.valueOf(store.taskStatus(taskId)))) {
                 continue;                       // 멈춘 작업이 아직 정리 중
             }
@@ -326,13 +333,8 @@ public class IncidentService {
             if (busy) {
                 continue;                       // 그 로봇이 다른 사건을 처리 중
             }
-            try {
-                JsonNode rb = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
-                if (rb == null || !rb.path("connected").asBoolean() || (rb.hasNonNull("mission") && !rb.path("mission").isEmpty())) {
-                    continue;                   // 출동을 마무리하는 중(또는 연결 끊김) — 다음 틱에
-                }
-            } catch (Exception e) {
-                continue;
+            if (!rb.path("connected").asBoolean() || (rb.hasNonNull("mission") && !rb.path("mission").isEmpty())) {
+                continue;                   // 출동을 마무리하는 중(또는 연결 끊김) — 다음 틱에
             }
             List<Long> done = jdbc.sql("SELECT DISTINCT point_id FROM observation WHERE task_id = ?").param(taskId)
                     .query(Long.class).list();
@@ -365,8 +367,11 @@ public class IncidentService {
         switch (String.valueOf(inc.get("state"))) {
             case "DETECTED" -> dispatch(id, inc);
             case "DISPATCHED" -> awaitArrival(id, inc);
-            case "ARRIVED" -> recheck(id, inc);
-            case "AWAITING_APPROVAL" -> remind(id, inc);
+            case "ARRIVED", "AWAITING_APPROVAL" -> {
+                if (responseEnded(inc)) fail(id, responseEndReason(inc, "출동 작업이 끝나 대응을 중단했습니다"));
+                else if ("ARRIVED".equals(inc.get("state"))) recheck(id, inc);
+                else remind(id, inc);
+            }
             case "LAUNCHING" -> awaitLaunch(id, inc);
             case "MONITORING" -> monitor(id, inc);
             default -> {
@@ -374,17 +379,93 @@ public class IncidentService {
         }
     }
 
+    private record DispatchWait(Long robotId, boolean held, Duration paused) {
+        boolean timedOut(Map<String, Object> inc) {
+            Instant start = ((java.sql.Timestamp) inc.get("created_at")).toInstant();
+            return Duration.between(start, Instant.now()).minus(paused).toSeconds() > DISPATCH_TIMEOUT.toSeconds();
+        }
+    }
+
+    // responder_id를 쓰기 전에도 같은 로봇을 기다리고, 재시작 뒤에도 대기 시간을 뺀다.
+    private DispatchWait dispatchWait(long id) {
+        Long robotId = null;
+        Instant start = null;
+        Duration paused = Duration.ZERO;
+        for (var e : jdbc.sql("""
+                SELECT type, (detail->>'robotId')::bigint AS robot_id, occurred_at FROM incident_event
+                WHERE incident_id = ? AND type IN ('ESTOP_HELD', 'ESTOP_RELEASED', 'DISPATCH_HELD') ORDER BY event_id""")
+                .param(id).query().listOfRows()) {
+            Instant at = ((java.sql.Timestamp) e.get("occurred_at")).toInstant();
+            if ("ESTOP_HELD".equals(e.get("type"))) {
+                robotId = num(e.get("robot_id"));
+                start = at;
+            } else {
+                if (start != null) paused = paused.plus(Duration.between(start, at));
+                start = null;
+                // 해제 뒤에 기구가 없다고 확인된 경우에도 임시 선택만 푼다.
+                if ("DISPATCH_HELD".equals(e.get("type")) && e.get("robot_id") != null) robotId = null;
+            }
+        }
+        return new DispatchWait(robotId, start != null, paused);
+    }
+
+    private static boolean waitForEstop(JsonNode r) {
+        JsonNode launcher = r.path("hasLauncher");
+        return r.hasNonNull("estop") && (!launcher.isBoolean() || launcher.booleanValue());
+    }
+
+    private void holdDispatch(long id, long robotId) {
+        event(id, "SYSTEM", "ESTOP_HELD", Map.of("robotId", robotId, "reason", "비상 정지 해제를 기다립니다"), null);
+    }
+
+    // 로봇 선택 뒤 회전이나 출동 요청을 보내는 사이에 정지된 경우도 다음 주기에 이어 간다.
+    private boolean holdIfStopped(long id, long robotId) {
+        JsonNode r;
+        try {
+            r = robot.get().uri("/internal/robots/{id}", robotId).retrieve().body(JsonNode.class);
+        } catch (org.springframework.web.client.RestClientException e) {
+            return false;
+        }
+        if (r == null || !waitForEstop(r)) return false;
+        holdDispatch(id, robotId);
+        return true;
+    }
+
     /** DETECTED: 대응 로봇을 골라(점검 중이면 그 작업을 멈추고) 투척 위치로 보낸다. */
     private void dispatch(long id, Map<String, Object> inc) {
         String map = (String) inc.get("map");
-        JsonNode r;
-        try { r = chooseResponder(inc); }
-        catch (org.springframework.web.client.RestClientException e) { r = null; }
+        JsonNode robots;
+        DispatchWait wait = dispatchWait(id);
+        try { robots = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class); }
+        catch (org.springframework.web.client.RestClientException e) {
+            robots = null;
+        }
+        if (wait.robotId() != null && robots != null) {
+            for (JsonNode held : robots) {
+                if (held.path("robotId").asLong() != wait.robotId()) continue;
+                JsonNode launcher = held.path("hasLauncher");
+                if (launcher.isBoolean() && !launcher.booleanValue()) {
+                    event(id, "SYSTEM", "DISPATCH_HELD", Map.of("robotId", wait.robotId(),
+                            "reason", "기다리던 로봇에 투척 기구가 없어 출동 가능한 로봇을 기다립니다"), null);
+                    wait = dispatchWait(id);
+                } else if (wait.held() && !waitForEstop(held)) {
+                    event(id, "SYSTEM", "ESTOP_RELEASED", Map.of("robotId", wait.robotId()), null);
+                    wait = dispatchWait(id);
+                }
+                break;
+            }
+        }
+        if (wait.held()) return;  // 해제나 기구 없음을 확인하지 못했다.
+        JsonNode r = chooseResponder(inc, wait.robotId(), robots);
+        if (r != null && waitForEstop(r)) {
+            holdDispatch(id, r.path("robotId").asLong());
+            return;
+        }
         if (r == null) {
-            String reason = "같은 지도에서 출동 가능한 로봇이 없습니다 (지도 " + map + ")";
+            String reason = "같은 지도에서 투척 기구를 갖추고 출동 가능한 로봇이 없습니다 (지도 " + map + ")";
             if (!hasEvent(id, "DISPATCH_HELD"))
                 event(id, "SYSTEM", "DISPATCH_HELD", Map.of("reason", reason), null);
-            if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) fail(id, reason);
+            if (wait.timedOut(inc)) fail(id, reason);
             return;
         }
         long robotId = r.path("robotId").asLong();
@@ -418,7 +499,8 @@ public class IncidentService {
                             "toleranceM", settings.number("launch.range_tolerance_m"), "max", 6))
                     .retrieve().body(JsonNode.class);
         } catch (Exception e) {
-            if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) {
+            if (holdIfStopped(id, robotId)) return;
+            if (wait.timedOut(inc)) {
                 fail(id, "투척 위치를 계산할 수 없습니다: " + message(e));
             }
             return;
@@ -448,7 +530,8 @@ public class IncidentService {
                     .body(Map.of("missionId", taskId, "robotId", robotId, "map", map, "kind", "RESPONSE", "waypoints", wps))
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
-            if (age(inc) > DISPATCH_TIMEOUT.toSeconds()) {
+            if (holdIfStopped(id, robotId)) return;
+            if (wait.timedOut(inc)) {
                 tasks.systemEvent(taskId, "DISPATCH_FAILED", Map.of("reason", message(e)));
                 tasks.applyStatus(taskId, "DISPATCH_FAILED", message(e));
                 fail(id, "로봇에 출동을 전달하지 못했습니다: " + message(e));
@@ -583,6 +666,7 @@ public class IncidentService {
             event(id, "SYSTEM", "LOCATE_TURNED", d, null);
             return false;
         } catch (Exception e) {
+            if (holdIfStopped(id, robotId)) return false;
             return skipLocate(id, "제자리 회전 실패: " + message(e));
         }
     }
@@ -618,20 +702,21 @@ public class IncidentService {
         return ((Number) o).doubleValue();
     }
 
-    /** 설정된 로봇 → 없으면 연결된 로봇 가운데 한가한 것 → 그것도 없으면 연결된 아무 로봇(점검을 멈추고 보낸다). */
-    private JsonNode chooseResponder(Map<String, Object> inc) {
+    /** 화재·열원 확인 모두 투척 기구가 필요하다. 지정이 없으면 한가한 로봇을 우선한다. */
+    private JsonNode chooseResponder(Map<String, Object> inc, Long heldRobot, JsonNode list) {
         String map = (String) inc.get("map");
-        if (map == null || map.isBlank()) return null;
-        Long requested = num(inc.get("responder_id"));
+        if (list == null || map == null || map.isBlank()) return null;
+        Long requested = heldRobot != null ? heldRobot : num(inc.get("responder_id"));
         JsonNode configured = settings.get("incident.responder_robot_id");
         if (requested == null && configured.isNumber()) requested = configured.asLong();
         JsonNode busy = null;
-        JsonNode list = robot.get().uri("/internal/robots").retrieve().body(JsonNode.class);
-        if (list == null) return null;
         for (JsonNode r : list) {
-            if (!map.equals(r.path("map").textValue()) || !r.path("enabled").asBoolean()
-                    || !r.path("connected").asBoolean() || !"ROSBRIDGE".equals(r.path("adapterType").asText())) continue;
             if (requested != null && requested != r.path("robotId").asLong()) continue;
+            if (!map.equals(r.path("map").textValue()) || !"ROSBRIDGE".equals(r.path("adapterType").asText())) continue;
+            // 지정했거나 이미 기다리던 로봇만 기구 확인 전에도 비상 정지 해제를 기다린다.
+            if (requested != null && waitForEstop(r)) return r;
+            if (!r.path("hasLauncher").booleanValue()) continue;
+            if (!r.path("enabled").asBoolean() || !r.path("connected").asBoolean()) continue;
             if (!r.hasNonNull("mission") || r.path("mission").isEmpty()) return r;
             if (busy == null) busy = r;
         }
@@ -725,7 +810,13 @@ public class IncidentService {
                         saveRecheck(id, res);
                         return;
                     }
+                    // 회전 실패 시 회전 전 사진으로 계산한 기구 기준 오차를 남긴다.
+                    double err = ((Number) res.get("bearingDeg")).doubleValue() - off;
+                    double rounded = Math.round(err * 10) / 10.0;
+                    res.put("launcherBearingDeg", rounded);
+                    res.put("bearingDeg", rounded);
                     aimed = false;
+                    res.put("aimed", aimed);
                 }
             }
         } else {
@@ -763,24 +854,40 @@ public class IncidentService {
         if (lidarNow != null) {
             res.put("lidarAheadM", Math.round(lidarNow * 1000) / 1000.0);    // 쏘는 방향(로봇 정면)의 거리: 기록용
         }
+        saveRecheck(id, res);
+        if (responseEnded(inc)) {
+            fail(id, responseEndReason(inc, "재판독 중 출동 작업이 끝났습니다"));
+            return;
+        }
         event(id, "SYSTEM", "RECHECKED", res, null);
         if ("NORMAL".equals(grade)) {
             close(id, "DISMISSED", "SYSTEM", "도착 후 재판독이 정상(열원 없음) — 오탐으로 닫음");
             return;
         }
         boolean auto = "AUTO".equals(inc.get("launch_mode"));
-        if (auto && "EMERGENCY".equals(grade) && aimed) {
+        boolean directionConfirmed = res.get("bearingDeg") instanceof Number;
+        if (auto && "EMERGENCY".equals(grade) && aimed && directionConfirmed) {
             launch(id, "SYSTEM", "자동 투척: 재판독 비상 확인");
             return;
         }
         // 조준이 안 된 채로 승인을 묻게 되면 그 사실을 사유에 크게 남긴다(승인하면 지금 방향으로 던진다)
         String warn = !found ? "대상을 찾지 못함 — 조준 안 됨, 승인하면 지금 방향으로 던짐"
+                : !directionConfirmed ? "투척 방향을 사진으로 확인하지 못함 — 승인하면 지금 방향으로 던짐"
                 : !aimed ? String.format("조준 범위 밖(%.1f°) — 승인하면 지금 방향으로 던짐", ((Number) res.get("bearingDeg")).doubleValue())
                 : null;
-        String why = !auto ? (warn == null ? "승인 모드" : "주의: " + warn)
-                : !"EMERGENCY".equals(grade) ? "자동 투척 조건 미달: 재판독이 비상이 아님(" + RuleService.GRADE_KO.getOrDefault(grade, grade) + ")"
-                        + (warn == null ? "" : " · " + warn)
-                : "자동 투척 조건 미달: 대상이 조준 범위 밖" + (warn == null ? "" : " · " + warn);
+        String why;
+        if (!auto) {
+            why = warn == null ? "승인 모드" : "주의: " + warn;
+        } else {
+            List<String> reasons = new ArrayList<>();
+            if (!"EMERGENCY".equals(grade)) {
+                reasons.add("자동 투척 조건 미달: 재판독이 비상이 아님(" + RuleService.GRADE_KO.getOrDefault(grade, grade) + ")");
+            } else if (!aimed && found && directionConfirmed) {
+                reasons.add("자동 투척 조건 미달: 대상이 조준 범위 밖");
+            }
+            if (warn != null) reasons.add(warn);
+            why = String.join(" · ", reasons);
+        }
         state(id, "AWAITING_APPROVAL");
         event(id, "SYSTEM", "APPROVAL_REQUESTED", Map.of("reason", why), null);
         jdbc.sql("UPDATE alert SET detail = ?, state = 'OPEN', updated_at = now() WHERE dedup_key = ? AND state <> 'RESOLVED'")
@@ -820,6 +927,10 @@ public class IncidentService {
                 : warn > 0 && warn >= normal ? "WARNING" : normal > 0 ? "NORMAL" : "UNKNOWN";
         Map<String, Object> summary = new LinkedHashMap<>(res);
         summary.put("result", result);
+        if (responseEnded(inc)) {
+            fail(id, responseEndReason(inc, "열원 확인 중 출동 작업이 끝났습니다"));
+            return;
+        }
         event(id, "SYSTEM", "HEAT_CHECKED", summary, null);
         double x = ((Number) inc.get("x")).doubleValue();
         double y = ((Number) inc.get("y")).doubleValue();
@@ -1026,7 +1137,7 @@ public class IncidentService {
         String commandId = "inc-" + id + "-" + seq;
         try {
             robot.post().uri("/internal/robots/{id}/actuate", robotId).contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("commandId", commandId, "kind", "LAUNCH", "count", Math.max(1, settings.integer("launch.count")),
+                    .body(Map.of("missionId", num(inc.get("task_id")), "commandId", commandId, "kind", "LAUNCH", "count", Math.max(1, settings.integer("launch.count")),
                             "params", settings.get("launch.params")))
                     .retrieve().toBodilessEntity();
         } catch (Exception e) {
@@ -1112,6 +1223,9 @@ public class IncidentService {
         Map<String, Object> inc = row(id);
         if (!"AWAITING_APPROVAL".equals(inc.get("state"))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "승인 대기 중인 사건이 아닙니다 (" + inc.get("state") + ")");
+        }
+        if (responseEnded(inc)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "로봇이 이미 자리를 떠났습니다");
         }
         jdbc.sql("UPDATE incident SET approved_by = ?, approved_at = now() WHERE incident_id = ?").params(u.login(), id).update();
         event(id, "USER", "APPROVED", Map.of(), u.login());
@@ -1315,8 +1429,13 @@ public class IncidentService {
         }
     }
 
-    private static long age(Map<String, Object> inc) {
-        return Duration.between(((java.sql.Timestamp) inc.get("created_at")).toInstant(), Instant.now()).toSeconds();
+    private String responseEndReason(Map<String, Object> inc, String message) {
+        String reason = store.task(num(inc.get("task_id"))).map(t -> (String) t.get("status_reason")).orElse(null);
+        return reason == null || reason.isBlank() ? message : message + ": " + reason;
+    }
+
+    private boolean responseEnded(Map<String, Object> inc) {
+        return TaskService.TERMINAL.contains(String.valueOf(store.taskStatus(num(inc.get("task_id")))));
     }
 
     private static Long num(Object o) {

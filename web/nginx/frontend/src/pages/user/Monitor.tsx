@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeepoutZone, MapInfo, MapView, Point, RobotStatus, RobotSummary } from '../../api/types';
+import { EstopNotice } from '../../EstopNotice';
 import { ErrorBox, useAction, useApi, useAuth, usePoll } from '../../util';
 import { Icon } from '../../Icon';
 import { Page, Picker, Segmented } from '../../ui';
@@ -53,10 +54,10 @@ export default function Monitor() {
 
   const st = usePoll(() => (robotId ? api.robotStatus(robotId) : Promise.resolve(null)), 1000, [robotId]);
   const act = useAction();
-  const s = st.data;
+  const s = st.data?.robotId === robotId ? st.data : null;
   const selectedMap = s && s.robotId === robotId ? s.map : null;
-  const iHold = !!s?.control && s.control.kind === 'USER' && s.control.userId === me?.userId;
-  const canAcquire = !!s?.connected && (!s?.control || iHold);
+  const iHold = !s?.estop && !!s?.control && s.control.kind === 'USER' && s.control.userId === me?.userId;
+  const canAcquire = !s?.estop && !!s?.connected && (!s?.control || iHold);
   const acquire = () => act.run(async () => { await api.acquireControl(robotId!); await st.reload(); });
 
   return (
@@ -70,6 +71,7 @@ export default function Monitor() {
           }))} />
       </div>
       <ErrorBox msg={act.error || st.error} />
+      <EstopNotice robot={s} reload={st.reload} />
       {robotId && (
         <div className="monitor">
           <div className="main-view">
@@ -87,12 +89,12 @@ export default function Monitor() {
               ) : (
                 <button className="primary" disabled={act.busy || !canAcquire} onClick={acquire}><Icon name="hand.raised.fill" size={16} />제어권 획득</button>
               )}
-              {mode === 'camera'
+              {s?.estop ? <div className="bad small">비상 정지 중에는 조종할 수 없습니다.</div> : mode === 'camera'
                 ? <div className="muted small">방향키로 이동 (누르는 동안만). 제어권이 없으면 방향키를 누를 때 자동으로 요청합니다.</div>
                 : <div className="muted small">지도를 클릭해 목적지를 고른 뒤 "이 위치로 이동". 이동은 로봇의 Nav2 가 장애물을 피해 수행합니다.</div>}
             </div>
             {/* 비상 정지는 옆 칸 맨 아래(PC·태블릿 가로에서는 영상 아래 끝과 맞춘다) */}
-          <button className="danger estop" onClick={() => act.run(async () => { await api.estop(robotId); await st.reload(); })}>
+          <button className="danger estop" onClick={() => act.run(async () => { try { await api.estop(robotId); } finally { await st.reload(); } })}>
               <Icon name="exclamationmark.octagon.fill" size={22} />비상 정지
             </button>
           </div>
@@ -134,7 +136,12 @@ export function CameraView({ robotId, s, iHold, canAcquire, onAcquire }: {
 
   // 조종 WebSocket: 제어권을 가진 동안 열어 두고, 누르고 있는 동안 100ms 마다 최신 명령을 보낸다
   useEffect(() => {
-    if (!iHold) return;
+    if (!iHold) {
+      held.current.clear();
+      cmd.current = [0, 0];
+      setActive(null);
+      return;
+    }
     const sock = new WebSocket(api.teleopUrl(robotId));
     ws.current = sock;
     sock.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === 'error') setMsg(m.message); };
@@ -197,7 +204,7 @@ export function CameraView({ robotId, s, iHold, canAcquire, onAcquire }: {
         {/* 안내는 영상 위쪽, 방향키는 영상 안 아래 가운데에 반투명으로 겹쳐 영상을 가리지 않게 한다 */}
         <div className={`drive-hint ${iHold ? 'on' : ''}`}>
           <Icon name={iHold ? 'arrow.up' : 'hand.raised.fill'} size={14} />
-          {iHold ? (active ? '이동 중' : '방향키 ↑↓ 전진·후진 · ←→ 회전 · Space 정지') : '방향키를 누르면 제어권을 요청합니다'}
+          {s?.estop ? '비상 정지 중' : iHold ? (active ? '이동 중' : '방향키 ↑↓ 전진·후진 · ←→ 회전 · Space 정지') : '방향키를 누르면 제어권을 요청합니다'}
         </div>
         <div className={`pad pad-overlay ${iHold ? 'holding' : ''}`} aria-label="방향키">
           <span />{btn('ArrowUp', <Icon name="arrow.up" size={22} />)}<span />
