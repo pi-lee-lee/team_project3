@@ -1816,7 +1816,7 @@ LAPTOP_ALIVE_S = .8         # no laptop result for this long: the Nano checks it
 LAPTOP_MAX_AGE_S = .8       # a laptop result for frames that arrived on the Nano longer ago is not used
 FRAME_KEEP = 30             # recent frames kept per side to match laptop results (~2 s at 15 fps)
 OFFLOAD_PARAMS = ('check_distance', 'camera_height', 'camera_pitch', 'partition_height', 'wall_scale',
-                  'no_floor_end')
+                  'no_floor_end', 'stereo_highpass', 'near_guard')
 
 
 def drop_floor_marks(color, line):
@@ -1903,6 +1903,7 @@ def image_checks(cv2, checker, geometry, info, color, gray_right, args):
         drop = below_floor_line(rows, cols, edges) & (height >= so.OBSTACLE_MIN_HEIGHT_M)
         xyz = xyz[~drop]
     stereo = assess(xyz, args.camera_height, offset, args.check_distance, args.camera_pitch)
+    so.guard_clear(stereo, color, gray_right, geometry, args.camera_height, args.camera_pitch)  # off unless NEAR_GUARD
     stereo['floor_line'] = line
     extra = floor_line_cells(line)
     if extra:
@@ -2063,6 +2064,11 @@ REVERSE_M, MAX_REVERSES = .08, 2
 # the 2026-12-11 08:00 m23 run snagged the north partition's east end and the pose ran 0.24 m
 # ahead before marker 22 corrected it. The IMU sees a contact three ways:
 CONTACT_GRACE_S = .2            # motor spin-up at a pulse start: ignored
+CONTACT_REVERSE_GRACE_S = .35   # a turn the other way than the last turn: the gear slack is taken up
+                                # first. 2026-12-31 11:43:59: right 0.31 s (no yaw at all), then left
+                                # 0.35 s ramping to 39 deg/s read as 'turn_stall' with nothing near
+                                # (photo: box 0.97 m ahead); same after a reversal 12-22 16:15:57.
+                                # A pinned robot still fires on the next pulse, or within a longer one.
 CONTACT_TURN_MIN_FRACTION = .3  # a turn yawing slower than this share of TURN_DEG_PER_S: pinned
 CONTACT_FORWARD_YAW_DPS = 25.   # driving straight yet yawing faster (a 10.9 V drift was ~7 deg/s): side snag
 CONTACT_SUSTAIN_S = .12         # ... for this long
@@ -2097,9 +2103,15 @@ class ContactMonitor:
         self.peak = dict(bump_ms2=0., rate_dps=0.)
         self.rate = None               # last yaw rate (deg/s, ccw +), for HeadingHold
         self.hold_turn_t = -math.inf   # last heading-hold correction tick: its yaw is no snag
+        self.last_turn, self.grace = None, CONTACT_GRACE_S
 
     def start(self, command, now):
         """A new pulse (or 'stop')."""
+        self.grace = CONTACT_GRACE_S
+        if command in ('left', 'right'):
+            if self.last_turn not in (None, command):
+                self.grace = CONTACT_REVERSE_GRACE_S
+            self.last_turn = command
         self.command, self.since, self.fired = command, now, False
         self.turned, self.turn_time, self.over_since = 0., 0., None
         self.peak = dict(bump_ms2=0., rate_dps=0.)
@@ -2118,7 +2130,7 @@ class ContactMonitor:
             self.lp = horizontal
         jump = math.sqrt(sum((h - l) ** 2 for h, l in zip(horizontal, self.lp)))
         self.lp = tuple(l + .1 * (h - l) for h, l in zip(horizontal, self.lp))
-        if self.command == 'stop' or self.fired or now - self.since < CONTACT_GRACE_S:
+        if self.command == 'stop' or self.fired or now - self.since < self.grace:
             return None
         self.peak['bump_ms2'] = max(self.peak['bump_ms2'], jump)
         self.peak['rate_dps'] = max(self.peak['rate_dps'], abs(rate))
@@ -2534,7 +2546,7 @@ def replay(folder, args):
     stamp = lefts[0].stem
     geometry = so.stereo_geometry(read_calibration(calib / ('%s_left.yaml' % stamp))['p'],
                                   read_calibration(calib / ('%s_right.yaml' % stamp))['p'], np.eye(3).ravel())
-    checker = so.StereoObstacle(geometry, args.camera_height, args.camera_pitch)
+    checker = so.StereoObstacle(geometry, args.camera_height, args.camera_pitch, highpass_px=args.stereo_highpass)
     times, states = [], {}
     for path in lefts[:args.replay_limit]:
         right_path = next(iter(right_dir.glob(path.stem + '.*')), None)
@@ -2611,7 +2623,12 @@ def main():
     parser.add_argument('--replay-limit', type=int, default=1000)
     parser.add_argument('--log', type=Path, default=Path.home() / 'nano_autonomy_logs' /
                         ('autonomy-%s.jsonl' % datetime.now().strftime('%Y%m%d-%H%M%S')))
+    parser.add_argument('--stereo-highpass', type=float, default=0.,
+                        help='match the stereo pair high-passed with this blur sigma (px, 20 = plan #1; 0 off)')
+    parser.add_argument('--near-guard', action='store_true',
+                        help="no 'clear' when something nearer than the stereo range fills the corridor")
     args = parser.parse_args()
+    so.NEAR_GUARD = args.near_guard
     if args.replay:
         return replay(args.replay, args)
 
@@ -3291,7 +3308,8 @@ def main():
             size = s['infos']['left']['size']
             s['rectifier'] = Rectifier(cv2, s['infos'], size)
             s['geometry'] = so.stereo_geometry(s['infos']['left']['p'], s['infos']['right']['p'], np.eye(3).ravel())
-            s['checker'] = so.StereoObstacle(s['geometry'], args.camera_height, args.camera_pitch)
+            s['checker'] = so.StereoObstacle(s['geometry'], args.camera_height, args.camera_pitch,
+                                             highpass_px=args.stereo_highpass)
         offset = s['geometry']['baseline'] / 2
         info = s['infos']['left']
         picked = laptop_pick() if laptop_alive() else None
@@ -3506,12 +3524,15 @@ def main():
                    clearance_m=result.get('clearance_m'), pose=pose_now, smear_dps=s.get('smear_dps'))
 
     def call_enable(value):
+        nonlocal enabled
         if not enable.wait_for_service(timeout_sec=3):
             raise RuntimeError('no /jetbot/enable service')
+        if value:
+            enabled = True      # 답이 늦거나 기다리는 중에 정지해도 모터가 켜졌을 수 있으므로 끝낼 때 끈다
         future = enable.call_async(SetBool.Request(data=value))
         rclpy.spin_until_future_complete(node, future, timeout_sec=3)
-        if value and not (future.done() and future.result().success):
-            raise RuntimeError('enable failed')
+        if not (future.done() and future.result().success):
+            raise RuntimeError('enable failed' if value else 'disable failed')
 
     for side in ('left', 'right'):
         node.create_subscription(CameraInfo, '/stereo/%s/camera_info' % side,
@@ -3565,7 +3586,6 @@ def main():
             if policy.status.get('enabled'):
                 raise RuntimeError('motors already enabled by something else')
             call_enable(True)
-            enabled = True
         policy.begin(monotonic())
 
         def check_failed(error):

@@ -999,6 +999,20 @@ def test_contact_monitor_turns_forward_and_bumps():
     assert mon.feed(6.05, (-6., 0., G), (0., 0., 0.)) is None
 
 
+def test_turn_after_a_reversal_gets_the_gear_slack_as_grace():
+    mon = m.ContactMonitor(turn_rate_dps=85.)
+    _feed(mon, 0., 1.)
+    mon.start('right', 1.)
+    assert _feed(mon, 1., .6, rate_dps=0.) == ['turn_stall']    # first turn: as before
+    mon.start('left', 2.5)              # 2026-12-31 11:43:59: no yaw until 0.3 s, then ramping
+    kinds = _feed(mon, 2.5, .3, rate_dps=0.) + _feed(mon, 2.8, .05, rate_dps=39.)
+    assert kinds == []
+    mon.start('left', 3.)               # same way again, pinned: fires
+    assert _feed(mon, 3., .6, rate_dps=2.) == ['turn_stall']
+    mon.start('right', 4.)              # pinned after a reversal: still fires within a 0.6 s pulse
+    assert _feed(mon, 4., .6, rate_dps=-2.) == ['turn_stall']
+
+
 def test_contact_stops_the_pulse_and_backs_off():
     p = m.Policy(settle_s=0., turn_settle_s=0.)
     ready(p)
@@ -1240,6 +1254,7 @@ def test_assess_reports_depth_cells_of_a_box_beside_the_way():
 class _Args:
     check_distance, camera_height, camera_pitch = .5, .103, 1.
     partition_height, wall_scale, no_floor_end = .2, 1., False
+    stereo_highpass, near_guard = 0., False
 
 
 def _image():
@@ -1688,3 +1703,32 @@ def test_routes_keep_wide_of_another_robot_where_the_room_allows():
     route, miss = p.plan((-.5, 0.))
     assert miss <= p.REACHED_M
     assert min(math.hypot(x - 1., y - .1) for x, y in route) >= p.PEER_WIDE_M - .03
+
+
+def test_laptop_check_with_other_stereo_filter_is_refused():
+    other = _Args()
+    other.stereo_highpass, other.near_guard = 20., True
+    try:
+        m.offload_result(m.offload_message(_image(), 1., 1., other), _Args())
+    except ValueError as error:
+        assert 'stereo_highpass' in str(error) and 'near_guard' in str(error)
+    else:
+        raise AssertionError('a laptop check with another stereo filter was accepted')
+
+
+def test_near_guard_turns_clear_into_unknown_only_when_on():
+    import numpy as np
+    import stereo_obstacle as so
+    g = so.stereo_geometry([930., 0, 270, 0, 0, 930, 240, 0, 0, 0, 1, 0],
+                           [930., 0, 270, -93.4, 0, 930, 240, 0, 0, 0, 1, 0], np.eye(3).ravel())
+    face = np.full((480, 640, 3), 120, np.uint8)       # one plain colour: a face right in front
+    saved = so.NEAR_GUARD
+    try:
+        so.NEAR_GUARD = False
+        assert so.guard_clear({'state': 'clear'}, face, face[:, :, 0], g, .103)['state'] == 'clear'
+        so.NEAR_GUARD = True
+        out = so.guard_clear({'state': 'clear'}, face, face[:, :, 0], g, .103)
+        assert out['state'] == 'unknown' and out['near_fill'] == 'plain_face'
+        assert so.guard_clear({'state': 'blocked'}, face, face[:, :, 0], g, .103)['state'] == 'blocked'
+    finally:
+        so.NEAR_GUARD = saved

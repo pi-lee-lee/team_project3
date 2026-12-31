@@ -26,6 +26,8 @@ cd scripts && python3 nano_patrol_bridge.py --peer <터틀봇 IP>:9090 --execute
 ```
 
 웹 로봇 등록: `{"kind":"PATROL","rosbridgeUrl":"ws://<노트북>:9090","videoUrl":"http://<노트북>:8081", "keepoutForOthers": true}`.
+스테레오 판정은 기본으로 고주파 필터(`--stereo-highpass 20`, 통과 판정 10~18% → 28%)와 근접 안전장치(`--near-guard`,
+가까운 물체가 화면을 채우면 '통과' 대신 '모름')를 켠다. 노트북 판정과 nano가 같은 설정이어야 하며, `NANO_STEREO_OPTS=` 로 켜면 예전 판정.
 nano 접속은 ssh 키(`~/.ssh/config` 의 `Host ros2`)로 한다. 노트북 전원은 정격 어댑터(USB-C PD 충전 중엔 판정이 ~8배 느려짐).
 
 ## 같이 다니기 (TurtleBot 과 같은 지도)
